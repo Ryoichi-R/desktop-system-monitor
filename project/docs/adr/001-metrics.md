@@ -11,9 +11,11 @@ Draft期間中のportable成果物はExperimental扱いとし、DSM-1完了前�
 Phase 0 の実測に基づく最終決定は本 ADR を **Accepted** に更新する時点で確定する。実装時点で採用している候補と暫定パラメーターを以下に示す。
 
 ### CPU 利用率
-- **採用**: `Processor Information(_Total)\% Processor Utility`
-- **フォールバック**: `\% Processor Time` (raw が取得不能な場合)
-- **前処理**: raw 値は診断用に保持しつつ、UI 表示・タスク マネージャー比較値は `Math.Clamp(0, 100)`。NaN / Infinity / invalid `CStatus` は欠測。
+- **採用**: `Processor Information(_Total)\% Processor Time`（CPU が非アイドルだった時間の割合）
+- **フォールバック**: `\% Processor Utility` (Time のカウンター登録または値の取得に失敗した場合だけ。両方とも取得できなければ欠測 `N/A`)
+- **前処理**: 採用した系列の raw 値は診断用に保持しつつ、UI 表示・タスク マネージャー比較値は `Math.Clamp(0, 100)`。NaN / Infinity / invalid `CStatus` は欠測。`PDH_FMT_NOCAP100` で読むため Time が 100 をわずかに超えることがあり、クランプで吸収する。
+- **変更理由 (2026-12-03)**: Snapdragon X Plus（8コア）の Surface で、利用者のスクリーンショット上のウィジェット表示が 25%、タスク マネージャーが 92% と乖離した。スクリーンショット後の別計測（`Get-Counter`、1秒×10回、スクリーンショットとは非同期）では `% Processor Time` = 100、`% Processor Performance` = 25.0、`% Processor Utility` = 25 が連続し、`% Idle Time` は全コア 0.0、プロセス別 CPU 時間の合計は約 85～90% だった。Utility は周波数比（Performance）を掛けた「定格比の処理量」であり、性能が定格の 25% に制限されると非アイドル時間の割合より大幅に低く出る。高負荷プロセス画面の CPU% も「CPU 時間差 ÷ 経過時間 ÷ 論理 CPU 数」で Time と同じ考え方のため、全体値とプロセス合計の整合のためにも Time を主指標にした。Microsoft は KB5064081（Windows 11 24H2、OS Build 26100.5074）でタスク マネージャーの CPU 表示を標準指標へ揃え、従来値を任意列「CPU Utility」に移したと公表しているが、PDH カウンターパスは公表されていない。同期比較による一致度は DSM-1 で測る。
+- **意味の変化**: 定格を超えるブースト時や性能制限時は、従来の Utility 表示とは値が変わる。直近ピークと 60 秒窓は表示値をそのまま使うため通常は Time 基準になり、フォールバックを含む窓では Utility の値もピークに反映される。フォールバック中であることは UI では区別しない。
 
 ### CPU 現在周波数 (推定)
 - **採用**: `\% Processor Performance × PROCESSOR_POWER_INFORMATION.MaxMhz / 100`
@@ -157,3 +159,5 @@ FFmpegでH.264 1080p60を4本、D3D11VAにより実時間デコードしなが�
 - 2026-07-11 実API 3秒smokeを追記（Phase 0比較の代替にはしない）
 - 2026-07-11 GPU再展開周期、CPU負荷、D3D11VA動画負荷の自動実測を追記（手動同期比較は未了）
 - 2026-07-15 opt-in DISK / temperature / BAT / recent peak / process detailsの採用契約を追記
+- 2026-12-03 CPU 利用率の採用を `% Processor Time`、フォールバックを `% Processor Utility` に変更（0.3.2、Status は Draft のまま。DSM-1 未開始のため既存試験の無効化は不要）
+- 2026-12-03 0.3.2 の CPU 系列切替ログと製品経路テストを追加。Windows ARM64 の実 PDH 統合試験3件合格。各12組の画面同期比較で表示と Time の絶対差中央値はアイドル初回 5.095 ポイント（基準超過）、追加アイドル 1.883 ポイント、高負荷 0 ポイント。高負荷で候補を識別できる組は0。正式 DSM-1 は未実施。

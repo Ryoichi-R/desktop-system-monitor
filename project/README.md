@@ -120,7 +120,7 @@ MVP のコード・自動テスト・portable publish 基盤を実装済み。�
 - 既定は文字・通信方向矢印・CPU/MEM/GPU負荷バーだけを描画する透明オーバーレイ。必要に応じて背景色、不透明度、単色／四辺を透明にするグラデーションを設定可能
 - 常に手前モードでは背景だけをデスクトップ層へ分離でき、通常ウィンドウと重なる部分の背景を隠しながら情報表示を手前に維持
 - 新規環境では「常に手前」+ クリック透過を既定とし、背後のウィンドウを表示・操作可能
-- CPU 利用率 (`% Processor Utility`) と推定周波数 (`% Processor Performance × MaxMhz`)
+- CPU 利用率 (`% Processor Time`、取得できない場合だけ `% Processor Utility`) と推定周波数 (`% Processor Performance × MaxMhz`)
 - CPU消費電力（Windows `Energy Meter` のIntel RAPL packageを優先し、packageがない場合は厳密に一致する`CPU_CLUSTER_<index>`を合算）とGPU package/board消費電力（`LibreHardwareMonitorLib`、取得不能時は`N/A`）
 - 物理メモリ使用率と使用量 / 総量 (`GlobalMemoryStatusEx`)
 - GPU Engine の busiest-engine 集計、`GPU Adapter Memory\Dedicated Usage` と DXGI `DedicatedVideoMemory` の LUID 対応
@@ -219,6 +219,7 @@ dotnet run --project .\src\DesktopSystemMonitor.Diagnostics -- --seconds 120 --g
 
 ## 既知の制限
 
+- Windows の CPU 利用率は通常、CPU が非アイドルだった時間の割合（`% Processor Time`）を示す。Time が取得できない場合は Utility（`% Processor Utility`、定格周波数比の処理量）を代用し、そのときは性能制限やブーストに応じて値の意味が変わるが、表示上は区別しない。`GHz*` は `% Processor Performance × MaxMhz / 100` から求めた推定周波数を示す。0.3.1 までは Utility を主指標にしていたため、性能が定格の一部に制限された環境では同じ負荷でも従来より高い値になる。
 - CPU「速度」は `PROCESSOR_POWER_INFORMATION.MaxMhz × % Processor Performance` の推定値で、タスク マネージャーとの完全一致は保証しない。表示に `*` を付けている。
 - CPU電力はPC全体のコンセント消費電力ではない。Windowsの `Energy Meter(RAPL_*_PKG)\Power` を最優先し、packageカウンターが1件もない場合だけ `CPU_CLUSTER_<非負整数>` と完全一致するPowerカウンターをcluster index単位で合算し、ミリワットからワットへ変換する。cluster合計はSnapdragon機のCPU rail合計として扱い、Intel packageと同じ測定境界とは保証しない。clusterでは一部の0 mWを許容するが全cluster合計0は`N/A`とし、一部カウンターだけ取得できた値は表示しない。対応Energy Meterがない環境ではLibreHardwareMonitorのCPU packageセンサーへフォールバックする。初期化に一時的に失敗した場合は30秒間隔で再接続する。
 - GPU電力は機種が公開するpackage/boardセンサー値である。LibreHardwareMonitor 0.9.6の対応GPU種別にQualcomm Adrenoは含まれず、対象Surface ProのEnergy MeterにもGPU単独チャネルがないためAdrenoは`N/A`になる。`SYS - CPU cluster合計`にはメモリ、NPU、ディスプレイ等が混在し得るためGPU値として推定しない。

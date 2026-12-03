@@ -77,6 +77,15 @@ pwsh .\scripts\publish-desktop-system-monitor.ps1 -Runtime win-x64
 # pwsh .\scripts\publish-desktop-system-monitor.ps1 -Runtime win-x64 -OutputDir dist\repro-x64-a -ArtifactsPath dist\.artifacts\repro-x64-a
 ```
 
+On Windows, CPU utilization normally shows the share of time the CPU was not
+idle (`% Processor Time`). When Time cannot be read, Utility
+(`% Processor Utility`, work relative to the nominal frequency) is used instead;
+its meaning then changes with performance limits and boost, and the widget does
+not mark the fallback. `GHz*` is an estimated frequency derived from
+`% Processor Performance × MaxMhz / 100`. Versions up to 0.3.1 used Utility as
+the primary metric, so on a system limited to a fraction of its nominal
+performance the same load now shows a higher value.
+
 See the Japanese README for the complete metric behavior and current known
 limitations. English and Japanese release facts must be updated together using
 [`docs/publication/language-parity.md`](docs/publication/language-parity.md).

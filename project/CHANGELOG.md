@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- 0.3.2 makes Windows CPU utilization read
+  `Processor Information(_Total)\% Processor Time` (share of non-idle time)
+  first and use `% Processor Utility` only when Time cannot be read; when
+  neither is available the row shows `N/A`. Utility scales work by the
+  current-to-nominal performance ratio, so a CPU held at 25% performance
+  showed about 25% while it was saturated. Values now differ from 0.3.1
+  under boost or performance limits, and recent peaks follow the new value.
+  Settings, the SensorHost protocol and the macOS sampler are unchanged.
+
 - 0.3.1 protects unmanaged files and verified backups during Windows updates,
   preserves recovered settings and future schemas, and localizes PDH wildcard queries.
   macOS now displays the actual login registration for protected settings, filters

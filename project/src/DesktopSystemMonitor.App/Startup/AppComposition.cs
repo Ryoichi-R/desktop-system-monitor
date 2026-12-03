@@ -83,15 +83,16 @@ public sealed class AppComposition : IDisposable
         ISettingsStore settingsStore,
         IStartupRegistry startupRegistry,
         IAppPathProvider appPaths,
-        IMetricSourceFactory metricSourceFactory,
+        IMetricSourceFactory? metricSourceFactory = null,
         Func<IntPtr, bool>? isForegroundFullScreen = null)
     {
         _settingsStore = settingsStore;
         _startupRegistry = startupRegistry;
-        _metricSourceFactory = metricSourceFactory;
+
         _isForegroundFullScreen = isForegroundFullScreen ?? FullScreenDetector.IsForegroundFullScreen;
         _settings = _settingsStore.Load();
         _diagnostics = new DiagnosticLog(appPaths.LogDirectory, _settings.DiagnosticLoggingEnabled);
+        _metricSourceFactory = metricSourceFactory ?? new WindowsMetricSourceFactory(source => _diagnostics.Record($"cpu-utilization-{source}"));
         _batteryChargeState = new BatteryChargeStateCoordinator(
             _settingsStore,
             (category, exception) => _diagnostics.Record(category, exception));
@@ -102,8 +103,8 @@ public sealed class AppComposition : IDisposable
         var appPaths = new WindowsAppPathProvider();
         var settingsStore = new FileSystemSettingsStore(appPaths.SettingsFilePath);
         var startup = new StartupRegistryService();
-        var metricSourceFactory = new WindowsMetricSourceFactory();
-        return new AppComposition(settingsStore, startup, appPaths, metricSourceFactory);
+
+        return new AppComposition(settingsStore, startup, appPaths);
     }
 
     public bool TryClaimSingleInstance()

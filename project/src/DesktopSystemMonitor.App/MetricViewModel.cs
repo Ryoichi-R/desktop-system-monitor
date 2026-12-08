@@ -340,10 +340,10 @@ public sealed class MetricViewModel : INotifyPropertyChanged
             if (snapshot.Memory.Status == MetricStatus.Ok) _memoryPeak.Add(snapshot.TakenAt, snapshot.Memory.UtilizationPercent);
             if (snapshot.Gpu.DisplayAdapter?.UtilizationStatus == MetricStatus.Ok) _gpuPeak.Add(snapshot.TakenAt, snapshot.Gpu.DisplayAdapter.UtilizationPercent);
             if (snapshot.Disk.Status == MetricStatus.Ok) _diskPeak.Add(snapshot.TakenAt, snapshot.Disk.ActivePercent);
-            CpuPeakOffset = Offset(_cpuPeak.Peak);
-            MemoryPeakOffset = Offset(_memoryPeak.Peak);
-            GpuPeakOffset = Offset(_gpuPeak.Peak);
-            DiskPeakOffset = Offset(_diskPeak.Peak);
+            CpuPeakOffset = Offset(_cpuPeak.GetPeak(snapshot.TakenAt));
+            MemoryPeakOffset = Offset(_memoryPeak.GetPeak(snapshot.TakenAt));
+            GpuPeakOffset = Offset(_gpuPeak.GetPeak(snapshot.TakenAt));
+            DiskPeakOffset = Offset(_diskPeak.GetPeak(snapshot.TakenAt));
         }
         else
         {
@@ -357,8 +357,10 @@ public sealed class MetricViewModel : INotifyPropertyChanged
                 _networkRxPeak.Add(snapshot.TakenAt, snapshot.Network.AggregateBytesReceivedPerSecond);
                 _networkTxPeak.Add(snapshot.TakenAt, snapshot.Network.AggregateBytesSentPerSecond);
             }
-            NetworkPeakRx = double.IsFinite(_networkRxPeak.Peak) ? BytesPerSecondFormatter.Format(_networkRxPeak.Peak, units) : BytesPerSecondFormatter.WarmingUp;
-            NetworkPeakTx = double.IsFinite(_networkTxPeak.Peak) ? BytesPerSecondFormatter.Format(_networkTxPeak.Peak, units) : BytesPerSecondFormatter.WarmingUp;
+            double rx = _networkRxPeak.GetPeak(snapshot.TakenAt);
+            double tx = _networkTxPeak.GetPeak(snapshot.TakenAt);
+            NetworkPeakRx = double.IsFinite(rx) ? BytesPerSecondFormatter.Format(rx, units) : BytesPerSecondFormatter.WarmingUp;
+            NetworkPeakTx = double.IsFinite(tx) ? BytesPerSecondFormatter.Format(tx, units) : BytesPerSecondFormatter.WarmingUp;
         }
         else
         {
@@ -462,7 +464,7 @@ public sealed class MetricViewModel : INotifyPropertyChanged
                 reading = matches[0];
             }
         }
-        if (reading is null && power.GpuReadings.Length == 1)
+        if (reading is null && !gpu.Adapters.IsDefaultOrEmpty && gpu.Adapters.Length == 1 && power.GpuReadings.Length == 1)
         {
             reading = power.GpuReadings[0];
         }

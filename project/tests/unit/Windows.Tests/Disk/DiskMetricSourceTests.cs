@@ -10,6 +10,47 @@ public sealed class DiskMetricSourceTests
     private static readonly ExpandedCounter[] DiskZeroPaths = [new(@"\PhysicalDisk(0 C:)\% Idle Time", @"\物理ディスク(0 C:)\アイドル時間", "0 C:")];
 
     [Fact]
+    public async Task switching_disks_while_reading_keeps_values_and_label_together()
+    {
+        using var reading = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+        using var switching = new ManualResetEventSlim();
+        var first = new FakeQuery
+        {
+            Read = 111,
+            BeforeWriteRead = () =>
+        {
+            reading.Set();
+            if (!resume.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+        }
+        };
+        var second = new FakeQuery { Read = 222 };
+        var queries = new Queue<IDiskCounterQuery>([first, second]);
+        using var source = new DiskMetricSource(new FakeResolver(SystemDiskResolution.Success(0)),
+            () => [DiskZeroPaths[0], new(@"\PhysicalDisk(1)\% Idle Time", @"\PhysicalDisk(1)\% Idle Time", "1")],
+            queries.Dequeue, () => DateTimeOffset.UtcNow);
+        source.SetEnabled(true, 0);
+        await source.SampleAsync(default);
+        var sample = Task.Run(async () => await source.SampleAsync(default));
+        Assert.True(reading.Wait(TimeSpan.FromSeconds(5)));
+        var change = Task.Run(() => { switching.Set(); source.SetEnabled(true, 1); });
+        try
+        {
+            Assert.True(switching.Wait(TimeSpan.FromSeconds(5)));
+            await Task.WhenAny(change, Task.Delay(250));
+        }
+        finally { resume.Set(); }
+        var old = await sample;
+        await change;
+        Assert.Equal(0, old.SelectedDiskNumber);
+        Assert.Equal(111, old.ReadBytesPerSecond);
+        Assert.Equal(MetricStatus.WarmingUp, (await source.SampleAsync(default)).Status);
+        var current = await source.SampleAsync(default);
+        Assert.Equal(1, current.SelectedDiskNumber);
+        Assert.Equal(222, current.ReadBytesPerSecond);
+    }
+
+    [Fact]
     public async Task samples_selected_disk_after_warmup()
     {
         var query = new FakeQuery { Idle = 25, Read = 1_024, Write = 2_048 };
@@ -227,6 +268,7 @@ public sealed class DiskMetricSourceTests
         public double Idle { get; init; }
         public double Read { get; init; }
         public double Write { get; init; }
+        public Action? BeforeWriteRead { get; init; }
         public List<string> AddedPaths { get; } = [];
         public bool Disposed { get; private set; }
 
@@ -242,6 +284,7 @@ public sealed class DiskMetricSourceTests
 
         public bool TryGetDouble(string path, out double value)
         {
+            if (path.EndsWith("Disk Write Bytes/sec", StringComparison.Ordinal)) BeforeWriteRead?.Invoke();
             if (ThrowOnRead)
             {
                 throw new InvalidOperationException("read");

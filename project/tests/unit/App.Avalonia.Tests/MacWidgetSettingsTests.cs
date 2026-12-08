@@ -25,6 +25,47 @@ internal sealed class MemorySettingsStore : IMacWidgetSettingsStore
 
 public sealed class MacWidgetSettingsTests
 {
+    [Theory]
+    [InlineData(null)]
+    [InlineData("{")]
+    public void future_backup_survives_load_and_repeated_save_attempts(string? primary)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "settings.json");
+            if (primary != null) File.WriteAllText(path, primary);
+            const string future = """{"Version":2,"NewUserSetting":"keep"}""";
+            File.WriteAllText(path + ".bak", future);
+            var store = new MacWidgetSettingsStore(path);
+            Assert.Equal(MacSettingsStatus.FutureVersion, store.Inspect().Status);
+            Assert.Throws<InvalidDataException>(() => store.Load());
+            Assert.Throws<IOException>(() => store.Save(new() { Scale = 0.8 }));
+            Assert.Throws<IOException>(() => store.Save(new() { Scale = 0.9 }));
+            Assert.Equal(future, File.ReadAllText(path + ".bak"));
+            Assert.Equal(primary, File.Exists(path) ? File.ReadAllText(path) : null);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public void saving_a_valid_primary_preserves_a_future_backup()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "settings.json");
+            var store = new MacWidgetSettingsStore(path);
+            store.Save(new() { Scale = 0.75 });
+            const string future = """{"Version":2,"NewUserSetting":"keep"}""";
+            File.WriteAllText(path + ".bak", future);
+            store.Save(store.Load() with { Scale = 1.25 });
+            Assert.Equal(1.25, store.Load().Scale);
+            Assert.Equal(future, File.ReadAllText(path + ".bak"));
+        }
+        finally { directory.Delete(true); }
+    }
+
     [AvaloniaFact]
     public async Task Temporary_Display_Clamp_Preserves_Preferred_Position_And_Scale_Across_Restart()
     {

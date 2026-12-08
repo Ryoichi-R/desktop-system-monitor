@@ -69,6 +69,7 @@ internal sealed class MacWidgetSettingsStore(string path) : IMacWidgetSettingsSt
             if (main.Status is MacSettingsStatus.Missing or MacSettingsStatus.Corrupt)
             {
                 var backup = Read(BackupPath);
+                if (backup.Status == MacSettingsStatus.FutureVersion) return new(MacSettingsStatus.FutureVersion);
                 if (backup is { Status: MacSettingsStatus.Normal, Hash: { } hash })
                     return new(MacSettingsStatus.Recoverable, Recovery: new(main.Hash, hash));
             }
@@ -84,8 +85,9 @@ internal sealed class MacWidgetSettingsStore(string path) : IMacWidgetSettingsSt
     {
         if (settings.Version != 1) throw new InvalidDataException("Cannot save an unsupported settings version.");
         var main = Read(path);
+        var backup = Read(BackupPath);
         if (main.Status != MacSettingsStatus.Normal &&
-            (main.Status != MacSettingsStatus.Missing || Read(BackupPath).Status == MacSettingsStatus.Normal))
+            (main.Status != MacSettingsStatus.Missing || backup.Status is MacSettingsStatus.Normal or MacSettingsStatus.FutureVersion))
             throw new IOException("Settings must be recovered before saving.");
 
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(settings.Normalize(), Options);
@@ -96,7 +98,8 @@ internal sealed class MacWidgetSettingsStore(string path) : IMacWidgetSettingsSt
         try
         {
             RequireHash(path, main.Hash);
-            if (main.Bytes is { } validMain) Replace(BackupPath, validMain);
+            RequireHash(BackupPath, backup.Hash);
+            if (main.Bytes is { } validMain && backup.Status != MacSettingsStatus.FutureVersion) Replace(BackupPath, validMain);
             RequireHash(path, main.Hash);
             File.Move(temporary, path, overwrite: true);
         }

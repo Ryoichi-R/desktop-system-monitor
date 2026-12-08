@@ -36,6 +36,17 @@ Exit codes: `0` success, `2` invalid input, `3` folder selection cancelled,
 
 ### Recovering an interrupted update (exit 6)
 
+If an update stops unexpectedly, close the app and run the installer again for
+the same destination. The installer checks its pending transaction and the file
+hashes. It restores the previous version before retrying an unfinished update,
+or finishes preserving the backup if the new installation marker was committed.
+If it reports a changed file, keep the named `*.pending.json` record, the
+destination's sibling `.dsm-update-<transactionId>` directory, and the
+`.staging-<transactionId>` backup under the installer's Backups directory.
+Move the conflicting user file aside before retrying.
+
+For a reported rollback failure with a `*.recovery.json` record:
+
 1. Close Desktop System Monitor. Open the destination-specific
    `*.recovery.json` under `%LOCALAPPDATA%\DesktopSystemMonitorInstaller\Backups`.
    Keep the journal and the entire directory named by `backupPath`.

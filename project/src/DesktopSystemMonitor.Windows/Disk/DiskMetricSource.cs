@@ -27,6 +27,7 @@ public sealed class DiskMetricSource : IDiskMetricSource
     private const string IdleWildcard = @"\PhysicalDisk(*)\% Idle Time";
     private static readonly TimeSpan RebuildRetryDelay = TimeSpan.FromSeconds(5);
     private readonly IVolumeDiskResolver _resolver;
+    private readonly object _gate = new();
     private readonly Func<IReadOnlyList<ExpandedCounter>> _expandWildcard;
     private readonly Func<IDiskCounterQuery> _queryFactory;
     private readonly Func<DateTimeOffset> _utcNow;
@@ -81,16 +82,27 @@ public sealed class DiskMetricSource : IDiskMetricSource
 
     public void SetEnabled(bool enabled, int? selectedDiskNumber)
     {
-        if (_enabled == enabled && _requestedDiskNumber == selectedDiskNumber)
+        lock (_gate)
         {
-            return;
+            if (_enabled == enabled && _requestedDiskNumber == selectedDiskNumber)
+            {
+                return;
+            }
+            _enabled = enabled;
+            _requestedDiskNumber = selectedDiskNumber;
+            RebuildSafely();
         }
-        _enabled = enabled;
-        _requestedDiskNumber = selectedDiskNumber;
-        RebuildSafely();
     }
 
     public ValueTask<DiskSnapshot> SampleAsync(CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Sample(cancellationToken);
+        }
+    }
+
+    private ValueTask<DiskSnapshot> Sample(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!_enabled)
@@ -165,7 +177,10 @@ public sealed class DiskMetricSource : IDiskMetricSource
         });
     }
 
-    public void ResetBaseline() => _warmed = false;
+    public void ResetBaseline()
+    {
+        lock (_gate) { _warmed = false; }
+    }
 
     private void RebuildSafely()
     {
@@ -285,5 +300,13 @@ public sealed class DiskMetricSource : IDiskMetricSource
 
     private void ScheduleRetry() => _nextRebuildAt = _utcNow() + RebuildRetryDelay;
 
-    public void Dispose() => _query?.Dispose();
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _enabled = false;
+            _query?.Dispose();
+            _query = null;
+        }
+    }
 }

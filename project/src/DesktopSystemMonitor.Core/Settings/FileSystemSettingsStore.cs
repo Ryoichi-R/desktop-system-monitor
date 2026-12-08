@@ -51,7 +51,7 @@ public sealed class FileSystemSettingsStore : ISettingsStore
         {
             _readOnlyDueToFutureSchema = false;
             _loadedFromBackup = false;
-            if (!File.Exists(_path))
+            if (!File.Exists(_path) && !File.Exists(_backupPath))
             {
                 _preservedRoot = null;
                 return new AppSettings().Normalized();

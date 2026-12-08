@@ -82,6 +82,51 @@ Describe 'destination update transaction' {
         $entry.managedFiles = @((Add-Payload 'app.exe' 'new'), (Add-Payload 'extras/file' 'new file'))
     }
 
+    It 'retries after the update process exits <checkpoint> marker commit' -ForEach @(
+        @{checkpoint='before'}, @{checkpoint='after'}
+    ) {
+        $userFile = Join-Path $install 'user.txt'
+        [IO.File]::WriteAllText($userFile, 'keep')
+        $fixture = Join-Path $parent 'interrupted.ps1'
+        $entry | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $parent 'entry.json')
+        @'
+param($Installer, $Parent, $Checkpoint)
+. $Installer
+function Get-InstallerBackupBase { Join-Path $Parent 'Backups' }
+function Get-Process {}
+function Test-ArchiveAndExtract($ArchivePath, $ExpectedArchiveSha256, $RuntimeEntry, $ExtractionRoot) {
+    [void][IO.Directory]::CreateDirectory($ExtractionRoot)
+    Get-ChildItem -LiteralPath (Join-Path $Parent 'source') | Copy-Item -Destination $ExtractionRoot -Recurse
+}
+$realWriter = (Get-Command Write-InstallMarker).ScriptBlock
+function Write-InstallMarker($Path, $Marker, [switch]$ReplaceExisting) {
+    if ($Path -eq (Join-Path $Parent 'Desktop System Monitor/.desktop-system-monitor-install.json')) {
+        if ($Checkpoint -eq 'after') { & $realWriter @PSBoundParameters }
+        [Environment]::Exit(87)
+    }
+    & $realWriter @PSBoundParameters
+}
+$entry = Get-Content (Join-Path $Parent 'entry.json') -Raw | ConvertFrom-Json
+Invoke-Install $Parent $Parent 'win-x64' ([pscustomobject]@{productVersion='0.3.1'}) $entry 'local-preview'
+'@ | Set-Content -LiteralPath $fixture -Encoding UTF8
+        $hostPath = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        & $hostPath -NoProfile -ExecutionPolicy Bypass -File $fixture (Join-Path $projectRoot 'installer/Install-DesktopSystemMonitor.ps1') $parent $checkpoint
+        $LASTEXITCODE | Should -Be 87
+        $interruptedMarker = Get-FileSha256 $marker
+        if ($checkpoint -eq 'before') { $interruptedMarker | Should -Be $oldMarker }
+        else { $interruptedMarker | Should -Not -Be $oldMarker }
+        [IO.File]::ReadAllText((Join-Path $install 'app.exe')) | Should -Be 'new'
+        Install-TestPayload | Should -Be 0
+        if ($checkpoint -eq 'after') { (Get-FileSha256 $marker) | Should -Be $interruptedMarker }
+        Assert-ManagedFilesMatchMarker $install (Get-ExistingMarker $install).managedFiles
+        $backup = Join-Path $backups (New-PathHash $install)
+        (Get-FileSha256 (Join-Path $backup '.desktop-system-monitor-install.json')) | Should -Be $oldMarker
+        [IO.File]::ReadAllText((Join-Path $backup 'app.exe')) | Should -Be 'old'
+        [IO.File]::ReadAllText($userFile) | Should -Be 'keep'
+        @(Get-ChildItem $backups -Filter '*.recovery.json').Count | Should -Be 0
+        @(Get-ChildItem $backups -Filter '*.pending.json').Count | Should -Be 0
+    }
+
     It 'preflights new paths before replacing existing files (<collision>)' -ForEach @(
         @{collision='file'}, @{collision='directory'}, @{collision='parent'}
     ) {
@@ -204,8 +249,8 @@ Describe 'installer exit contract at the process boundary' {
         $ErrorActionPreference = 'Continue' # Windows PowerShell wraps redirected native stderr as error records.
         $output = & $hostPath -NoProfile -ExecutionPolicy Bypass -File $fixture -NoPause 2>&1
         $LASTEXITCODE | Should -Be $code
-        # Windows PowerShell can wrap stderr mid-message, leaving extra whitespace.
-        $diagnosticText = ($output -join ' ') -replace '\s+', ' '
-        $diagnosticText | Should -Match $diagnostic
+        # Windows PowerShell can wrap native stderr even in the middle of a word.
+        $diagnosticText = ($output -join '') -replace '\s+', ''
+        $diagnosticText | Should -Match ([regex]::Escape(($diagnostic -replace '\s+', '')))
     }
 }

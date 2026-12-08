@@ -18,6 +18,28 @@ public class SettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void backup_without_primary_restores_settings_and_preserves_unknown_fields()
+    {
+        File.WriteAllText(_path + ".bak", """{"UiScalePercent":145,"CustomField":"keep"}""");
+        var store = new FileSystemSettingsStore(_path);
+        var settings = store.Load();
+        Assert.Equal(145, settings.UiScalePercent);
+        store.Save(settings);
+        Assert.Equal("keep", JsonNode.Parse(File.ReadAllText(_path))!["CustomField"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void future_backup_without_primary_is_read_only()
+    {
+        File.WriteAllText(_path + ".bak", """{"SchemaVersion":999}""");
+        var store = new FileSystemSettingsStore(_path);
+        var settings = store.Load();
+        Assert.True(store.IsReadOnly);
+        Assert.Throws<InvalidOperationException>(() => store.Save(settings));
+        Assert.False(File.Exists(_path));
+    }
+
+    [Fact]
     public void missing_file_returns_defaults()
     {
         var store = new FileSystemSettingsStore(_path);

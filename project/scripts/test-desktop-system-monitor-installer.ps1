@@ -21,7 +21,6 @@ $moduleRoot = Join-Path $projectRoot '.test-deps/modules'
 $pesterModule = Join-Path $moduleRoot "Pester\$version"
 if (-not (Test-Path -LiteralPath $pesterModule -PathType Container)) {
     & $bootstrap -Version $version
-    if ($LASTEXITCODE -ne 0) { throw 'Pester bootstrap failed.' }
 }
 $env:PSModulePath = $moduleRoot + [IO.Path]::PathSeparator + $env:PSModulePath
 Import-Module Pester -RequiredVersion $version -Force

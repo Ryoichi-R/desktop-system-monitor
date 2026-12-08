@@ -11,6 +11,63 @@ namespace DesktopSystemMonitor.App.Tests;
 public sealed class MetricViewModelTests
 {
     [Fact]
+    public void single_power_sensor_on_another_adapter_is_not_displayed()
+    {
+        var intel = new GpuAdapterSnapshot
+        {
+            Luid = 1,
+            DisplayName = "Intel Graphics",
+            UtilizationStatus = MetricStatus.Ok,
+            UtilizationPercent = 80,
+            BusiestEngineType = "3D",
+            MemoryStatus = MetricStatus.Unavailable,
+            DedicatedUsageBytes = 0,
+            DedicatedLimitBytes = 0,
+            IsIntegrated = true
+        };
+        var nvidia = intel with { Luid = 2, DisplayName = "NVIDIA Graphics", IsIntegrated = false };
+        var gpu = new GpuSnapshot { Adapters = [intel, nvidia], OverallStatus = MetricStatus.Ok, PreferredAdapterLuid = 1 };
+        var power = PowerSnapshot.Unavailable() with
+        {
+            GpuCollectionStatus = MetricStatus.Ok,
+            GpuReadings = [new GpuPowerReading { DisplayName = nvidia.DisplayName, Watts = 42, Status = MetricStatus.Ok }]
+        };
+        var vm = new MetricViewModel();
+        var snapshot = MetricSnapshot.Warmup(DateTimeOffset.UtcNow) with { Gpu = gpu, Power = power };
+        vm.Apply(snapshot, RateUnitSystem.DecimalBytes);
+        Assert.Equal(PowerFormatter.Unavailable, vm.GpuPower);
+        vm.Apply(snapshot with { Gpu = gpu with { PreferredAdapterLuid = 2 } }, RateUnitSystem.DecimalBytes);
+        Assert.Equal(PowerFormatter.FormatWatts(42), vm.GpuPower);
+    }
+
+    [Fact]
+    public void unavailable_samples_expire_peaks_after_the_window()
+    {
+        var vm = new MetricViewModel();
+        var settings = new AppSettings { ShowRecentPeaks = true, ShowNetworkPeaks = true };
+        var initial = MetricSnapshot.Warmup(DateTimeOffset.UtcNow);
+        var valid = initial with
+        {
+            Network = new NetworkSnapshot
+            {
+                Adapters = [],
+                AggregateStatus = MetricStatus.Ok,
+                AggregateBytesReceivedPerSecond = 100000,
+                AggregateBytesSentPerSecond = 1000
+            },
+            Memory = initial.Memory with { Status = MetricStatus.Ok, UtilizationPercent = 50 }
+        };
+        vm.Apply(valid, RateUnitSystem.DecimalBytes, settings);
+        vm.Apply(initial with { TakenAt = initial.TakenAt.AddSeconds(60) }, RateUnitSystem.DecimalBytes, settings);
+        Assert.True(vm.MemoryPeakOffset > 0);
+        Assert.NotEqual(BytesPerSecondFormatter.WarmingUp, vm.NetworkPeakRx);
+        vm.Apply(initial with { TakenAt = initial.TakenAt.AddSeconds(61) }, RateUnitSystem.DecimalBytes, settings);
+        Assert.Equal(0d, vm.MemoryPeakOffset);
+        Assert.Equal(BytesPerSecondFormatter.WarmingUp, vm.NetworkPeakRx);
+        Assert.Equal(BytesPerSecondFormatter.WarmingUp, vm.NetworkPeakTx);
+    }
+
+    [Fact]
     public void memory_warmup_has_no_unit_or_bar()
     {
         var viewModel = new MetricViewModel();

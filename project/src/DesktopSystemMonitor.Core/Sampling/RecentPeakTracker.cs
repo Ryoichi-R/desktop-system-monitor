@@ -8,6 +8,12 @@ public sealed class RecentPeakTracker(TimeSpan? window = null)
 
     public double Peak => _samples.Count == 0 ? double.NaN : _samples.Max(sample => sample.Value);
 
+    public double GetPeak(DateTimeOffset asOf)
+    {
+        Trim(asOf);
+        return Peak;
+    }
+
     public bool Add(DateTimeOffset takenAt, double value)
     {
         if (!double.IsFinite(value) || _lastTakenAt is not null && takenAt < _lastTakenAt)
@@ -28,8 +34,7 @@ public sealed class RecentPeakTracker(TimeSpan? window = null)
 
     private void Trim(DateTimeOffset now)
     {
-        DateTimeOffset cutoff = now - _window;
-        while (_samples.TryPeek(out var sample) && sample.TakenAt < cutoff)
+        while (_samples.TryPeek(out var sample) && now - sample.TakenAt > _window)
         {
             _samples.Dequeue();
         }

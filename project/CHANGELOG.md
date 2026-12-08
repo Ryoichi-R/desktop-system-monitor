@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- 0.3.3 recovers interrupted Windows updates, corrects GPU power attribution,
+  keeps disk samples tied to the selected disk, and expires recent peaks during
+  collection outages. Settings recovery handles a missing primary on Windows
+  and protects future-version backups on macOS. The installer test bootstrap
+  now runs on Windows PowerShell 5.1.
+
 - 0.3.2 makes Windows CPU utilization read
   `Processor Information(_Total)\% Processor Time` (share of non-idle time)
   first and use `% Processor Utility` only when Time cannot be read; when

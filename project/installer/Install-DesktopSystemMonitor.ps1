@@ -373,6 +373,108 @@ function Get-ExistingMarker {
     catch { throw "Existing install marker is invalid: $path" }
 }
 
+function Get-TransactionFile {
+    param([string]$Root, [string]$Relative)
+    $path = Assert-PathWithinRoot (Join-Path $Root $Relative) $Root
+    $ancestor = $path
+    while ($ancestor -ne $Root) {
+        Assert-NotReparsePoint $ancestor
+        $ancestor = Split-Path -Parent $ancestor
+    }
+    Assert-NotReparsePoint $Root
+    return $path
+}
+
+function Restore-InstallFile {
+    param([string]$Backup, [string]$Destination, [string]$Stage)
+    $temp = Join-Path $Stage ([guid]::NewGuid().ToString('N'))
+    [IO.File]::Copy($Backup, $temp)
+    try {
+        if ([IO.File]::Exists($Destination)) {
+            [IO.File]::Replace($temp, $Destination, [System.Management.Automation.Language.NullString]::Value)
+        }
+        else { [IO.File]::Move($temp, $Destination) }
+    }
+    finally { [IO.File]::Delete($temp) }
+}
+
+function Publish-InstallBackup {
+    param([string]$BackupTemp, [string]$BackupPath, [string]$Id)
+    $previous = "$BackupPath.previous-$Id"
+    try {
+        if ([IO.Directory]::Exists($BackupTemp)) {
+            if ([IO.Directory]::Exists($BackupPath)) { [IO.Directory]::Move($BackupPath, $previous) }
+            [IO.Directory]::Move($BackupTemp, $BackupPath)
+        }
+        if ([IO.Directory]::Exists($previous)) {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            # Keep the ZIP until recursive removal of the previous generation succeeds.
+            [IO.Compression.ZipFile]::CreateFromDirectory($previous, "$previous.zip",
+                [IO.Compression.CompressionLevel]::NoCompression, $false)
+            Remove-Item -LiteralPath $previous -Recurse -Force
+            [IO.File]::Delete("$previous.zip")
+        }
+    }
+    catch { Write-Warning "Update committed. Backup rotation incomplete: $_. Check $BackupPath, $BackupTemp and $previous (or $previous.zip)." }
+}
+
+function Repair-InterruptedUpdate {
+    param([string]$PendingPath, [string]$InstallDirectory, [string]$BackupPath)
+    $pending = Get-Content -LiteralPath $PendingPath -Raw | ConvertFrom-Json
+    $id = [string]$pending.transactionId
+    if ($id -cnotmatch '^[a-f0-9]{32}$' -or $pending.installDirectory -ne $InstallDirectory) {
+        throw 'Invalid pending update record.'
+    }
+    $stage = Join-Path (Split-Path $InstallDirectory) ".dsm-update-$id"
+    $backup = Join-Path (Split-Path $BackupPath) ".staging-$id"
+    Assert-NotReparsePoint $stage
+    Assert-NotReparsePoint $backup
+    $marker = Get-ExistingMarker $InstallDirectory
+    $markerName = '.desktop-system-monitor-install.json'
+    $committed = $null -ne $marker -and (Get-PropertyValue $marker 'transactionId') -eq $id
+    if ($committed) {
+        foreach ($file in $marker.managedFiles) { $null = Get-TransactionFile $InstallDirectory $file.path }
+        Assert-ManagedFilesMatchMarker $InstallDirectory $marker.managedFiles
+        Publish-InstallBackup $backup $BackupPath $id
+    }
+    else {
+        if ((Get-FileSha256 (Join-Path $InstallDirectory $markerName)) -ne $pending.markerSha256 -or
+            (Get-FileSha256 (Get-TransactionFile $backup $markerName)) -ne $pending.markerSha256) {
+            throw 'Original install or backup marker changed.'
+        }
+        $old = New-ManagedFileMap $marker.managedFiles
+        $next = New-ManagedFileMap $pending.managedFiles
+        foreach ($file in $old.Values) { $null = Get-TransactionFile $backup $file.path }
+        Assert-ManagedFilesMatchMarker $backup $marker.managedFiles
+        if (-not [IO.Directory]::Exists($stage)) { throw "Update staging directory missing: $stage" }
+        foreach ($key in $next.Keys) {
+            if ($old.ContainsKey($key)) { continue }
+            $target = Get-TransactionFile $InstallDirectory $key
+            $source = Get-TransactionFile $stage $key
+            # Move publishes a new file exclusively. An unconsumed source means
+            # any collision at the destination belongs to someone else.
+            if (-not [IO.File]::Exists($source) -and [IO.File]::Exists($target)) {
+                if ((Get-FileSha256 $target) -ne $next[$key].sha256) { throw "New file changed: $target" }
+                [IO.File]::Delete($target)
+            }
+        }
+        foreach ($key in $old.Keys) {
+            $target = Get-TransactionFile $InstallDirectory $key
+            if ([IO.File]::Exists($target)) {
+                $hash = Get-FileSha256 $target
+                if ($hash -eq $old[$key].sha256) { continue }
+                if (-not $next.ContainsKey($key) -or $hash -ne $next[$key].sha256) { throw "Managed file changed: $target" }
+            }
+            Restore-InstallFile (Join-Path $backup $old[$key].path) $target $stage
+        }
+        Assert-ManagedFilesMatchMarker $InstallDirectory $marker.managedFiles
+    }
+    [IO.File]::Delete($PendingPath)
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    if (-not $committed) { Remove-Item -LiteralPath $backup -Recurse -Force }
+    if ($committed) { return $marker }
+}
+
 function Invoke-Install {
     param(
         [Parameter(Mandatory)][string]$Root,
@@ -392,7 +494,10 @@ function Invoke-Install {
     $backupBase = Get-InstallerBackupBase
     $installHash = New-PathHash -Path $installDirectory
     $backupPath = Join-Path $backupBase $installHash
-    $backupTemp = Join-Path $backupBase ('.staging-' + [guid]::NewGuid().ToString('N'))
+    $transactionId = [guid]::NewGuid().ToString('N')
+    $backupTemp = Join-Path $backupBase ".staging-$transactionId"
+    $updateStage = Join-Path $Parent ".dsm-update-$transactionId"
+    $pendingPath = "$backupPath.pending.json"
     $mutexName = 'Local\DesktopSystemMonitor-Installer-' + $installHash
     $mutex = New-Object Threading.Mutex($false, $mutexName)
     $haveMutex = $false
@@ -403,7 +508,8 @@ function Invoke-Install {
     $createdDirectories = New-Object 'System.Collections.Generic.List[string]'
     $journalPath = "$backupPath.recovery.json"
     try {
-        $haveMutex = $mutex.WaitOne(0)
+        try { $haveMutex = $mutex.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] { $haveMutex = $true }
         if (-not $haveMutex) { throw 'Another installer operation is already running for this destination.' }
         Assert-NotReparsePoint -Path $Parent
         if (Test-Path -LiteralPath $installDirectory) { Assert-NotReparsePoint -Path $installDirectory }
@@ -449,20 +555,36 @@ function Invoke-Install {
             }
         }
 
+        $committedMarker = $null
+        if ([IO.File]::Exists($pendingPath)) {
+            try { $committedMarker = Repair-InterruptedUpdate $pendingPath $installDirectory $backupPath }
+            catch { Stop-RecoveryRequired "Recovery pending. Keep the backup and update staging files. Record: $pendingPath. $_" }
+        }
+        if ($null -ne $existingMarker) { $extractionRoot = $updateStage }
         $requiredBytes = $payloadBytes + 16MB
         if ((Get-DirectoryFreeBytes -Path $Parent) -lt $requiredBytes) { throw "Insufficient free space. Required approximately $requiredBytes bytes." }
-        $tempRequiredBytes = ($payloadBytes * 2) + 16MB
-        if ((Get-DirectoryFreeBytes -Path $tempPath) -lt $tempRequiredBytes) {
-            throw "Insufficient free space in the temporary directory ($tempPath). Required approximately $tempRequiredBytes bytes."
+        if ($null -eq $existingMarker) {
+            $tempRequiredBytes = ($payloadBytes * 2) + 16MB
+            if ((Get-DirectoryFreeBytes -Path $tempPath) -lt $tempRequiredBytes) {
+                throw "Insufficient free space in the temporary directory ($tempPath). Required approximately $tempRequiredBytes bytes."
+            }
         }
 
-        New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
         Test-ArchiveAndExtract -ArchivePath (Join-Path $Root ([string](Get-RequiredProperty -Object $RuntimeEntry -Name 'archive'))) `
             -ExpectedArchiveSha256 ([string](Get-RequiredProperty -Object $RuntimeEntry -Name 'archiveSha256')) `
             -RuntimeEntry $RuntimeEntry -ExtractionRoot $extractionRoot | Out-Null
         $oldMap = @{}
         if ($null -ne $existingMarker) {
             $oldMap = New-ManagedFileMap $existingMarker.managedFiles
+        }
+        if ($null -ne $committedMarker -and $committedMarker.productVersion -eq $Manifest.productVersion -and
+            $committedMarker.runtime -eq $Rid -and $committedMarker.packageChannel -eq $PackageChannel -and
+            $committedMarker.contentDigest -eq $RuntimeEntry.contentDigest -and $oldMap.Count -eq $managed.Count) {
+            $different = @($managed.Keys | Where-Object { -not $oldMap.ContainsKey($_) -or $managed[$_].sha256 -ne $oldMap[$_].sha256 })
+            if ($different.Count -eq 0) {
+                Write-Host "Completed interrupted update at $installDirectory"
+                return 0
+            }
         }
         foreach ($key in @($oldMap.Keys) + @($managed.Keys)) {
             $target = Assert-PathWithinRoot (Join-Path $installDirectory $key) $installDirectory
@@ -492,6 +614,8 @@ function Invoke-Install {
             $backupMarker = Join-Path $backupTemp '.desktop-system-monitor-install.json'
             [IO.File]::Copy($markerPath, $backupMarker)
             if ((Get-FileSha256 $backupMarker) -ne $markerHash) { throw 'Backup marker hash mismatch.' }
+            Write-InstallMarker $pendingPath ([ordered]@{ transactionId = $transactionId; installDirectory = $installDirectory
+                    markerSha256 = $markerHash; managedFiles = @($managed.Values) })
         }
 
         $applyStarted = $true
@@ -500,7 +624,14 @@ function Invoke-Install {
             $source = Join-Path $extractionRoot $relative
             $destination = Join-Path $installDirectory $relative
             New-OwnedDirectory (Split-Path -Parent $destination) $createdDirectories
-            Copy-InstallFile $source $destination ($oldMap.ContainsKey($key)) $createdFiles
+            if ($null -eq $existingMarker) { Copy-InstallFile $source $destination $false $createdFiles }
+            elseif ($oldMap.ContainsKey($key)) {
+                [IO.File]::Replace($source, $destination, [System.Management.Automation.Language.NullString]::Value)
+            }
+            else {
+                [IO.File]::Move($source, $destination)
+                $createdFiles.Add($destination)
+            }
             if ((Get-FileSha256 $destination) -ne $managed[$key].sha256) { throw "Post-copy hash mismatch: $relative" }
         }
         foreach ($key in $oldMap.Keys) {
@@ -510,6 +641,7 @@ function Invoke-Install {
         }
         $marker = [ordered]@{
             schemaVersion = 1
+            transactionId = $transactionId
             productId = 'desktop-system-monitor'
             productVersion = [string](Get-RequiredProperty -Object $Manifest -Name 'productVersion')
             runtime = $Rid
@@ -527,21 +659,8 @@ function Invoke-Install {
         $applyStarted = $false
         if ($null -ne $existingMarker) {
             $keepBackup = $true
-            $previous = "$backupPath.previous-$([guid]::NewGuid().ToString('N'))"
-            try {
-                if ([IO.Directory]::Exists($backupPath)) { [IO.Directory]::Move($backupPath, $previous) }
-                [IO.Directory]::Move($backupTemp, $backupPath)
-                if ([IO.Directory]::Exists($previous)) {
-                    # Recursive deletion can fail after removing some files. Keep
-                    # a complete generation until deleting the directory succeeds.
-                    Add-Type -AssemblyName System.IO.Compression.FileSystem
-                    [IO.Compression.ZipFile]::CreateFromDirectory($previous, "$previous.zip",
-                        [IO.Compression.CompressionLevel]::NoCompression, $false)
-                    Remove-Item -LiteralPath $previous -Recurse -Force
-                    [IO.File]::Delete("$previous.zip")
-                }
-            }
-            catch { Write-Warning "Update committed. Backup rotation incomplete: $_. Check $backupPath, $backupTemp and $previous (or $previous.zip)." }
+            Publish-InstallBackup $backupTemp $backupPath $transactionId
+            [IO.File]::Delete($pendingPath)
         }
         Write-Host "Installed Desktop System Monitor ($Rid) to $installDirectory" -ForegroundColor Green
         if ([string]$RuntimeEntry.distributionStatus -eq 'local-only') {
@@ -558,13 +677,14 @@ function Invoke-Install {
                     foreach ($old in $oldMap.Values) {
                         $destination = Join-Path $installDirectory $old.path
                         if ([IO.File]::Exists($destination) -and (Get-FileSha256 $destination) -eq $old.sha256) { continue }
-                        [IO.File]::Copy((Join-Path $backupTemp $old.path), $destination, $true)
+                        Restore-InstallFile (Join-Path $backupTemp $old.path) $destination $updateStage
                     }
                     if (-not [IO.File]::Exists($markerPath) -or (Get-FileSha256 $markerPath) -ne $markerHash) {
                         [IO.File]::Copy($backupMarker, $markerPath, $true)
                     }
                     Assert-ManagedFilesMatchMarker $installDirectory $existingMarker.managedFiles
                     if ((Get-FileSha256 $markerPath) -ne $markerHash) { throw 'Restored marker hash mismatch.' }
+                    [IO.File]::Delete($pendingPath)
                 }
             }
             catch {
@@ -578,6 +698,7 @@ function Invoke-Install {
                 try {
                     [void][IO.Directory]::CreateDirectory($backupBase)
                     Write-InstallMarker $journalPath $journal
+                    [IO.File]::Delete($pendingPath)
                 }
                 catch { $rollback += ". Journal write failed: $_" }
                 Stop-RecoveryRequired "Install failed: $primary. Rollback failed: $rollback. Recovery location: $recoveryLocation. Recovery journal: $journalPath"
@@ -587,7 +708,10 @@ function Invoke-Install {
     }
     finally {
         if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Continue }
-        if (-not $keepBackup -and (Test-Path -LiteralPath $backupTemp)) { Remove-Item -LiteralPath $backupTemp -Recurse -Force -ErrorAction Continue }
+        if (-not [IO.File]::Exists($pendingPath)) {
+            if (Test-Path -LiteralPath $updateStage) { Remove-Item -LiteralPath $updateStage -Recurse -Force -ErrorAction Continue }
+            if (-not $keepBackup -and (Test-Path -LiteralPath $backupTemp)) { Remove-Item -LiteralPath $backupTemp -Recurse -Force -ErrorAction Continue }
+        }
         if ($haveMutex) { $mutex.ReleaseMutex() }
         $mutex.Dispose()
     }

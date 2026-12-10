@@ -49,6 +49,7 @@ public sealed class MetricViewModel : INotifyPropertyChanged
     private RecentPeakTracker _networkRxPeak = new();
     private RecentPeakTracker _networkTxPeak = new();
     private int _networkPeakWindowSeconds = 60;
+    private DateTimeOffset? _lastPeakSampleAt;
     private bool _showCpuMetrics = true;
     private bool _showGpuMetrics = true;
     private readonly BatteryRuntimeEstimator _batteryEstimator = new();
@@ -334,6 +335,15 @@ public sealed class MetricViewModel : INotifyPropertyChanged
         bool showMetricPeaks,
         bool showNetworkPeaks)
     {
+        if (_lastPeakSampleAt is { } lastPeakSampleAt && snapshot.TakenAt < lastPeakSampleAt)
+        {
+            // The wall clock moved backward. Samples stamped after the new time
+            // would reject every later sample and never expire, freezing the
+            // displayed peaks for the length of the jump.
+            ResetPeakState();
+        }
+        _lastPeakSampleAt = snapshot.TakenAt;
+
         if (showMetricPeaks)
         {
             if (snapshot.Cpu.UtilizationStatus == MetricStatus.Ok) _cpuPeak.Add(snapshot.TakenAt, snapshot.Cpu.UtilizationPercent);

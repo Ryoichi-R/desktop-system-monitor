@@ -4,6 +4,27 @@ using DesktopSystemMonitor.Windows.Pdh;
 
 namespace DesktopSystemMonitor.Windows.Gpu;
 
+internal interface IGpuCounterQuery : IDisposable
+{
+    IReadOnlyList<string> CounterPaths { get; }
+    bool TryAddCounter(ExpandedCounter counter);
+    bool RemoveCounter(string englishPath);
+    bool Collect();
+    bool TryGetDouble(string englishPath, out double value);
+}
+
+internal sealed class PdhGpuCounterQuery : IGpuCounterQuery
+{
+    private readonly PdhQuery _query = new();
+
+    public IReadOnlyList<string> CounterPaths => _query.CounterPaths;
+    public bool TryAddCounter(ExpandedCounter counter) => _query.TryAddCounter(counter);
+    public bool RemoveCounter(string englishPath) => _query.RemoveCounter(englishPath);
+    public bool Collect() => _query.Collect();
+    public bool TryGetDouble(string englishPath, out double value) => _query.TryGetDouble(englishPath, out value);
+    public void Dispose() => _query.Dispose();
+}
+
 /// <summary>
 /// Aggregates the <c>GPU Engine(*)\Utilization Percentage</c> counters into a
 /// per-adapter representative value using the busiest-engine rule, and matches
@@ -13,6 +34,11 @@ namespace DesktopSystemMonitor.Windows.Gpu;
 /// The wildcard instance set is refreshed on a fixed cadence to catch new
 /// processes; when the LUID set from GPU Engine no longer matches DXGI's set
 /// we re-run DXGI enumeration as well.
+///
+/// A counter added by a refresh (for example, a process that starts using the
+/// GPU) has no rate baseline on the collect that follows. Only that counter is
+/// skipped for one sample; the source as a whole warms up again only when no
+/// previously established counter remains.
 /// </summary>
 public sealed class GpuMetricSource : IGpuMetricSource
 {
@@ -22,7 +48,10 @@ public sealed class GpuMetricSource : IGpuMetricSource
     private readonly TimeSpan _refreshInterval;
     private readonly IReadOnlyList<DxgiAdapterInfo> _dxgiOverride;
     private readonly IClock _clock;
-    private PdhQuery _query;
+    private readonly Func<string, IReadOnlyList<ExpandedCounter>> _expandCounters;
+    private readonly Func<IGpuCounterQuery> _queryFactory;
+    private readonly HashSet<string> _awaitingBaseline = new(StringComparer.Ordinal);
+    private IGpuCounterQuery _query;
     private DateTimeOffset _lastRefreshUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastDxgiEnumUtc = DateTimeOffset.MinValue;
     private IReadOnlyList<DxgiAdapterInfo> _dxgi = Array.Empty<DxgiAdapterInfo>();
@@ -47,11 +76,23 @@ public sealed class GpuMetricSource : IGpuMetricSource
         TimeSpan refreshInterval,
         IReadOnlyList<DxgiAdapterInfo> dxgiOverride,
         IClock clock)
+        : this(refreshInterval, dxgiOverride, clock, PdhQuery.ExpandCounters, () => new PdhGpuCounterQuery())
+    {
+    }
+
+    internal GpuMetricSource(
+        TimeSpan refreshInterval,
+        IReadOnlyList<DxgiAdapterInfo> dxgiOverride,
+        IClock clock,
+        Func<string, IReadOnlyList<ExpandedCounter>> expandCounters,
+        Func<IGpuCounterQuery> queryFactory)
     {
         _refreshInterval = refreshInterval;
         _dxgiOverride = dxgiOverride;
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
-        _query = new PdhQuery();
+        _expandCounters = expandCounters ?? throw new ArgumentNullException(nameof(expandCounters));
+        _queryFactory = queryFactory ?? throw new ArgumentNullException(nameof(queryFactory));
+        _query = _queryFactory();
         RefreshWildcards(force: true);
         _lastRefreshUtc = _clock.UtcNow;
     }
@@ -75,6 +116,9 @@ public sealed class GpuMetricSource : IGpuMetricSource
             return ValueTask.FromResult(GpuSnapshot.Unavailable());
         }
         _ = _recovery.RecordCollectResult(succeeded: true);
+        // This collect gives every newly added counter its baseline.
+        HashSet<string>? baselineOnly = _awaitingBaseline.Count == 0 ? null : new(_awaitingBaseline, StringComparer.Ordinal);
+        _awaitingBaseline.Clear();
         if (_samplesCollected == 0)
         {
             _samplesCollected = 1;
@@ -89,6 +133,10 @@ public sealed class GpuMetricSource : IGpuMetricSource
         int validMemoryValues = 0;
         foreach (string path in _query.CounterPaths)
         {
+            if (baselineOnly?.Contains(path) == true)
+            {
+                continue;
+            }
             var (counter, isEngine) = _instances[path];
             string instance = counter.Instance;
             if (isEngine)
@@ -167,18 +215,20 @@ public sealed class GpuMetricSource : IGpuMetricSource
 
     private bool TryRebuildQuery()
     {
-        PdhQuery replacement;
+        IGpuCounterQuery replacement;
         try
         {
-            replacement = new PdhQuery();
+            replacement = _queryFactory();
         }
         catch
         {
             return false;
         }
 
-        PdhQuery previous = _query;
+        IGpuCounterQuery previous = _query;
+        HashSet<string> previousAwaitingBaseline = new(_awaitingBaseline, StringComparer.Ordinal);
         _query = replacement;
+        _awaitingBaseline.Clear();
         try
         {
             RefreshWildcards(force: true);
@@ -192,6 +242,8 @@ public sealed class GpuMetricSource : IGpuMetricSource
         catch
         {
             _query = previous;
+            _awaitingBaseline.Clear();
+            _awaitingBaseline.UnionWith(previousAwaitingBaseline);
             replacement.Dispose();
             return false;
         }
@@ -220,23 +272,28 @@ public sealed class GpuMetricSource : IGpuMetricSource
         }
 
         var desired = new Dictionary<string, (ExpandedCounter Counter, bool IsEngine)>(StringComparer.Ordinal);
-        foreach (var counter in PdhQuery.ExpandCounters(EngineWildcard)) desired[counter.EnglishPath] = (counter, true);
-        foreach (var counter in PdhQuery.ExpandCounters(MemoryWildcard)) desired[counter.EnglishPath] = (counter, false);
+        foreach (var counter in _expandCounters(EngineWildcard)) desired[counter.EnglishPath] = (counter, true);
+        foreach (var counter in _expandCounters(MemoryWildcard)) desired[counter.EnglishPath] = (counter, false);
 
         var current = _query.CounterPaths.ToHashSet(StringComparer.Ordinal);
         foreach (var path in current)
         {
-            if (!desired.ContainsKey(path)) _query.RemoveCounter(path);
+            if (!desired.ContainsKey(path) && _query.RemoveCounter(path)) _awaitingBaseline.Remove(path);
         }
         int added = 0;
         foreach (var (counter, _) in desired.Values)
         {
-            if (!current.Contains(counter.EnglishPath) && _query.TryAddCounter(counter)) added++;
+            if (!current.Contains(counter.EnglishPath) && _query.TryAddCounter(counter))
+            {
+                added++;
+                _awaitingBaseline.Add(counter.EnglishPath);
+            }
         }
         _instances = desired;
-        if (added > 0)
+        if (added > 0 && _query.CounterPaths.All(_awaitingBaseline.Contains))
         {
-            // New rate counters need a fresh baseline; force one more warmup tick.
+            // No established counter is left to report from, so the whole
+            // source needs one more warmup tick for the new rate counters.
             _samplesCollected = 0;
         }
     }

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- 0.3.4 restarts the Windows recent peaks when the system clock moves
+  backward; they previously stayed frozen for the length of the jump. A
+  process that starts using the GPU no longer turns the Windows GPU row into
+  `--` for one sample: only its new counter waits for a baseline, and the
+  whole source warms up again only when no established counter remains.
+
 - 0.3.3 recovers interrupted Windows updates, corrects GPU power attribution,
   keeps disk samples tied to the selected disk, and expires recent peaks during
   collection outages. Settings recovery handles a missing primary on Windows

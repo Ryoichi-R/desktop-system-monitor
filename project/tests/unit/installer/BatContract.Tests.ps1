@@ -20,6 +20,55 @@ Describe 'root BAT contract' {
     }
 }
 
+Describe 'root BAT SDK check' -Tag 'WindowsOnly' {
+    BeforeAll {
+        $script:projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
+        $repositoryRoot = Split-Path -Parent $script:projectRoot
+        $script:sourceBat = Get-ChildItem -LiteralPath $repositoryRoot -Filter '*.bat' -File |
+            Select-Object -First 1 -ExpandProperty FullName
+
+        function New-BatSandbox([string]$GlobalJson) {
+            $root = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path (Join-Path $root 'project\scripts'), (Join-Path $root 'project\installer') | Out-Null
+            Copy-Item -LiteralPath $script:sourceBat -Destination (Join-Path $root 'start.bat')
+            Set-Content -LiteralPath (Join-Path $root 'project\global.json') -Value $GlobalJson
+            @('param([string]$Runtime, [string]$OutputRoot)', "Write-Output 'rebuild stub'", 'exit 0') |
+                Set-Content -LiteralPath (Join-Path $root 'project\scripts\rebuild-desktop-system-monitor.ps1')
+            @('param([string]$PackageRoot, [string]$Runtime, [string]$ParentDirectory)', "Write-Output 'installer stub'", 'exit 0') |
+                Set-Content -LiteralPath (Join-Path $root 'project\installer\Install-DesktopSystemMonitor.ps1')
+            return Join-Path $root 'start.bat'
+        }
+    }
+
+    BeforeEach {
+        $script:savedProbe = $env:DSM_INSTALLER_PROBE
+        $script:savedPause = $env:DSM_NO_PAUSE
+        $env:DSM_INSTALLER_PROBE = $null
+        $env:DSM_NO_PAUSE = '1'
+    }
+
+    AfterEach {
+        $env:DSM_INSTALLER_PROBE = $script:savedProbe
+        $env:DSM_NO_PAUSE = $script:savedPause
+    }
+
+    It 'stops before rebuilding when no installed SDK satisfies global.json' {
+        $bat = New-BatSandbox '{"sdk":{"version":"99.0.100","rollForward":"latestFeature","allowPrerelease":false}}'
+        $output = (& $bat 2>&1) -join ' '
+        $LASTEXITCODE | Should -Be 1
+        $output | Should -Match 'No installed \.NET SDK satisfies project\\global\.json'
+        $output | Should -Not -Match 'rebuild stub'
+    }
+
+    It 'rebuilds and installs when the repository global.json is satisfied' {
+        $bat = New-BatSandbox (Get-Content -LiteralPath (Join-Path $script:projectRoot 'global.json') -Raw)
+        $output = (& $bat 2>&1) -join ' '
+        $LASTEXITCODE | Should -Be 0
+        $output | Should -Match 'rebuild stub'
+        $output | Should -Match 'installer stub'
+    }
+}
+
 Describe 'root BAT process exit' -Tag 'WindowsOnly' {
     It 'passes child exit <code> through exit /b without pausing' -ForEach @(0,3,4,5,6 | ForEach-Object { @{code=$_} }) {
         $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../..'))

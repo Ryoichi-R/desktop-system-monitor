@@ -31,7 +31,7 @@ public sealed class ProcessLoadSampler : IDisposable
     private readonly int _processorCount;
     private readonly IProcessLoadDiagnostics _diagnostics;
     private readonly IPrivateWorkingSetReader _privateWorkingSetReader;
-    private DateTimeOffset? _lastSample;
+    private long? _lastSampleTimestamp;
     private int _fastCycles;
 
     public ProcessLoadSampler() : this(
@@ -64,9 +64,12 @@ public sealed class ProcessLoadSampler : IDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         long startedAt = _timeProvider.GetTimestamp();
-        DateTimeOffset now = _timeProvider.GetUtcNow();
-        double elapsed = _lastSample is null ? 0 : (now - _lastSample.Value).TotalSeconds;
-        _lastSample = now;
+        // Rates use the monotonic timestamp: a wall-clock change between two
+        // samples must not turn the interval negative or stretch it.
+        double elapsed = _lastSampleTimestamp is long previousTimestamp
+            ? _timeProvider.GetElapsedTime(previousTimestamp, startedAt).TotalSeconds
+            : 0;
+        _lastSampleTimestamp = startedAt;
         var rows = new List<ProcessLoadRow>();
         var seen = new HashSet<(int, DateTime)>();
         int failedProcesses = 0;
@@ -160,7 +163,7 @@ public sealed class ProcessLoadSampler : IDisposable
     public void Reset()
     {
         _baselines.Clear();
-        _lastSample = null;
+        _lastSampleTimestamp = null;
         _fastCycles = 0;
         NextInterval = TimeSpan.FromSeconds(2);
     }

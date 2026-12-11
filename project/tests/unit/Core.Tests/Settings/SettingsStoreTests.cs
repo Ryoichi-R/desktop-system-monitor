@@ -29,6 +29,20 @@ public class SettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void unreadable_primary_falls_back_to_backup_instead_of_throwing()
+    {
+        // Opening a directory as the primary file is denied like an ACL-protected file.
+        Directory.CreateDirectory(_path);
+        File.WriteAllText(_path + ".bak", """{"UiScalePercent":145}""");
+        var store = new FileSystemSettingsStore(_path);
+
+        AppSettings settings = store.Load();
+
+        Assert.Equal(145, settings.UiScalePercent);
+        Assert.False(store.IsReadOnly);
+    }
+
+    [Fact]
     public void future_backup_without_primary_is_read_only()
     {
         File.WriteAllText(_path + ".bak", """{"SchemaVersion":999}""");

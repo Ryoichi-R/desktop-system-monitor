@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- 0.3.5 computes Windows high-load process rates from the monotonic timer, so
+  a wall-clock change no longer turns their CPU and I/O rates into `N/A`. An
+  unreadable settings file (for example, denied by its ACL) now falls back to
+  the backup or defaults instead of stopping the app at startup. The root
+  installer BAT asks `dotnet` to resolve `project\global.json` before
+  rebuilding, so an SDK that the build would reject is reported up front.
+
 - 0.3.4 restarts the Windows recent peaks when the system clock moves
   backward; they previously stayed frozen for the length of the jump. A
   process that starts using the GPU no longer turns the Windows GPU row into

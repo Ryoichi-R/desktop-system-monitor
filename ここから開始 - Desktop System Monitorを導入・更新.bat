@@ -59,15 +59,20 @@ if errorlevel 1 (
   set "DSM_EXIT=1"
   goto :finish
 )
+rem Let dotnet resolve project\global.json itself so the check matches the build
+rem (version, rollForward and allowPrerelease) instead of only the major version.
 set "DSM_SDK_OK="
-for /f "tokens=1 delims=." %%M in ('dotnet --list-sdks 2^>nul') do (
-  if %%M GEQ 10 set "DSM_SDK_OK=1"
-)
+pushd "%DSM_PROJECT%"
+dotnet --version >nul 2>&1
+rem The muxer reports a missing SDK with a negative code, which "if errorlevel 1"
+rem would treat as success, so compare with zero exactly.
+if "%ERRORLEVEL%"=="0" set "DSM_SDK_OK=1"
+popd
 if not defined DSM_SDK_OK (
-  echo .NET SDK 10.x or later was not found ^(required by project\global.json^).
+  echo No installed .NET SDK satisfies project\global.json.
   echo Installed SDKs:
   dotnet --list-sdks 2>nul
-  echo Install a .NET 10 SDK and try again.
+  echo Install a .NET SDK allowed by project\global.json and try again.
   set "DSM_EXIT=1"
   goto :finish
 )

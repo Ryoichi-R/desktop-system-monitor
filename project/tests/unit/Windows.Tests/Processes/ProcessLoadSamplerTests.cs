@@ -106,6 +106,26 @@ public sealed class ProcessLoadSamplerTests
         Assert.Null(row.PrivateWorkingSetBytes);
     }
 
+    [Fact]
+    public void wall_clock_moving_backward_does_not_break_cpu_rates()
+    {
+        var time = new SequenceTimeProvider(
+            DateTimeOffset.UtcNow,
+            [0, 10, 1_000, 1_010]);
+        using var sampler = new ProcessLoadSampler(
+            () => [Process.GetCurrentProcess()],
+            time,
+            1,
+            new RecordingDiagnostics(),
+            new StubPrivateWorkingSetReader(64 * 1024));
+
+        _ = sampler.Sample();
+        time.Advance(TimeSpan.FromHours(-1));
+        ProcessLoadRow row = Assert.Single(sampler.Sample());
+
+        Assert.True(double.IsFinite(row.CpuPercent));
+    }
+
     private sealed class SequenceTimeProvider(
         DateTimeOffset utcNow,
         IEnumerable<long> timestamps) : TimeProvider

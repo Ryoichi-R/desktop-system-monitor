@@ -68,8 +68,10 @@ public sealed class FileSystemSettingsStore : ISettingsStore
                 _readOnlyDueToFutureSchema = true;
                 return new AppSettings().Normalized();
             }
-            catch (Exception primaryEx) when (primaryEx is JsonException or InvalidDataException or IOException)
+            catch (Exception primaryEx) when (IsRecoverableReadFailure(primaryEx))
             {
+                // An unreadable primary (for example, denied by its ACL) falls
+                // back like a corrupted one instead of failing app startup.
                 if (File.Exists(_backupPath))
                 {
                     try
@@ -84,7 +86,7 @@ public sealed class FileSystemSettingsStore : ISettingsStore
                         _readOnlyDueToFutureSchema = true;
                         return new AppSettings().Normalized();
                     }
-                    catch (Exception backupEx) when (backupEx is JsonException or InvalidDataException or IOException)
+                    catch (Exception backupEx) when (IsRecoverableReadFailure(backupEx))
                     {
                         // fall through
                     }
@@ -94,6 +96,9 @@ public sealed class FileSystemSettingsStore : ISettingsStore
             }
         }
     }
+
+    private static bool IsRecoverableReadFailure(Exception ex) =>
+        ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException;
 
     private AppSettings LoadFrom(string path)
     {

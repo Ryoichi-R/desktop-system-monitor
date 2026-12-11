@@ -174,10 +174,14 @@ public partial class SettingsWindow : Window
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {
-        if (!double.TryParse(IntervalBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double interval) || !double.IsFinite(interval) || interval is < 0.5 or > 5 ||
-            !double.TryParse(ScaleBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double scale) || !double.IsFinite(scale) || scale is < 75 or > 200)
+        if (!double.TryParse(IntervalBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double interval) || !double.IsFinite(interval) || interval is < 0.5 or > 5)
         {
-            ShowValidationError(0, "全体設定: 数値の範囲を確認してください。");
+            ShowValidationError(0, "全体設定: 更新間隔は0.5～5秒の数値で入力してください。");
+            return;
+        }
+        if (!TryParseUiScalePercent(ScaleBox.Text, out double scale))
+        {
+            ShowValidationError(0, UiScaleValidationMessage);
             return;
         }
         if (!TryCreatePlacementDraft(out AppSettings placementDraft))
@@ -360,6 +364,14 @@ public partial class SettingsWindow : Window
         }
         return true;
     }
+
+    internal static readonly string UiScaleValidationMessage = string.Create(
+        CultureInfo.InvariantCulture,
+        $"全体設定: 表示倍率は{AppSettings.MinUiScalePercent}～{AppSettings.MaxUiScalePercent}%の数値で入力してください。");
+
+    internal static bool TryParseUiScalePercent(string? text, out double scale) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out scale)
+        && AppSettings.IsValidUiScalePercent(scale);
 
     private static bool TryParseMargin(string text, out double margin) =>
         double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out margin)

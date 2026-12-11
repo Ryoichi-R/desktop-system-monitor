@@ -117,6 +117,39 @@ public sealed class DisplayConnectSizeRegressionTests
     }
 
     [Fact]
+    public void fifty_percent_scale_resizes_and_keeps_the_anchor_across_display_connect_and_dpi_round_trips()
+    {
+        // 280 x 220 DIP information area at 50%: 140 x 110 DIP, 245 x 193 px at 175%.
+        var surface = new SizingSurface { RequiredWidthDip = 140, RequiredHeightDip = 110 };
+        var state = new State();
+        state.Settings = state.Settings with { UiScalePercent = 50 };
+        using WindowPlacementController controller = Create(surface, state);
+
+        Assert.True(controller.PositionWindow());
+        Assert.Equal(new Rect(3581, 14, 245, 193), surface.Bounds);
+
+        surface.SimulateStaleDisplayConnect();
+        surface.RaiseDisplayConfigurationChanged();
+        controller.CompletePendingDisplayReflow();
+        Assert.Equal(new Rect(3581, 14, 245, 193), surface.Bounds);
+
+        foreach (double dpi in new double[] { 96, 168, 96 })
+        {
+            surface.ChangeDpi(dpi, keepNativeSize: true);
+            surface.RaiseBoundsChanged();
+            controller.CompletePendingDisplayReflow();
+
+            int expectedWidth = (int)Math.Round(140 * dpi / 96, MidpointRounding.AwayFromZero);
+            int expectedHeight = (int)Math.Round(110 * dpi / 96, MidpointRounding.AwayFromZero);
+            Assert.Equal(expectedWidth, surface.NativeWidth);
+            Assert.Equal(expectedHeight, surface.NativeHeight);
+            Assert.Equal(3840 - Math.Round(8 * dpi / 96, 6) - expectedWidth, surface.NativeLeft, 6);
+            Assert.False(controller.ReflowPending);
+        }
+        Assert.Equal(50, state.Settings.UiScalePercent);
+    }
+
+    [Fact]
     public void unconfirmed_dpi_fails_after_three_attempts_without_saving_and_recovers_on_next_notification()
     {
         var surface = new SizingSurface { WpfScale = 1.0 };

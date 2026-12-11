@@ -86,6 +86,28 @@ public sealed class SettingsEditMergeTests
         Assert.Equal(current.BatteryChargeTargetCandidatePercent, merged.BatteryChargeTargetCandidatePercent);
     }
 
+    [Theory]
+    [InlineData(50)]
+    [InlineData(62.5)]
+    public void merge_keeps_ui_scale_below_75_percent_and_other_settings(double scalePercent)
+    {
+        var current = new AppSettings
+        {
+            UiScalePercent = 85,
+            AutoHideOnFullScreen = false,
+            ClickThrough = false,
+            DisplayMode = WidgetDisplayMode.Reduced,
+        }.Normalized();
+        SettingsDraft draft = SettingsDraft.FromSettings(current with { UiScalePercent = scalePercent });
+
+        AppSettings merged = SettingsEditMerge.Merge(current, draft).Normalized();
+
+        Assert.Equal(scalePercent, merged.UiScalePercent);
+        Assert.False(merged.AutoHideOnFullScreen);
+        Assert.False(merged.ClickThrough);
+        Assert.Equal(WidgetDisplayMode.Reduced, merged.DisplayMode);
+    }
+
     [Fact]
     public void merge_synchronizes_legacy_temperature_to_the_override_or()
     {

@@ -66,7 +66,7 @@
 
 Windows 11 用の小型デスクトップウィジェット。CPU / メモリ / GPU / ネットワークの主要指標を既定表示し、必要な場合だけディスク、温度、バッテリー、直近ピーク、高負荷プロセス詳細を追加できる。設定画面またはタスクトレイの「表示幅」から、通常幅（280 DIP）と縮小表示（150 DIP）を選べる。
 
-縮小表示は画面占有幅を抑えながらCPU、MEM、GPU、DISK、NET、BATの主要値を残す。周波数、温度、電力、使用量内訳、読書速度、バッテリー補助行、CPU/MEM/GPU/DISKのピークマーカーなどの補助情報は通常幅へ戻すと確認できる。NETの直近MAXを有効にした場合は、縮小表示でも設定した過去x秒の受信・送信最大値を表示する。両モードで表示倍率（75～200%）を使用でき、設定は再起動後も保持される。EdgeFadeでは背景専用領域が情報領域の四方へ追加されるため、Window外形は情報領域より広くなる。
+縮小表示は画面占有幅を抑えながらCPU、MEM、GPU、DISK、NET、BATの主要値を残す。周波数、温度、電力、使用量内訳、読書速度、バッテリー補助行、CPU/MEM/GPU/DISKのピークマーカーなどの補助情報は通常幅へ戻すと確認できる。NETの直近MAXを有効にした場合は、縮小表示でも設定した過去x秒の受信・送信最大値を表示する。両モードで表示倍率（50～200%）を使用でき、設定は再起動後も保持される。EdgeFadeでは背景専用領域が情報領域の四方へ追加されるため、Window外形は情報領域より広くなる。
 
 [英語版の詳細](README.en.md) | [使い方](docs/usage/README.md) | [ライセンス](../LICENSE) | [プライバシー](PRIVACY.md) | [サポート](../.github/SUPPORT.md) | [セキュリティ](../.github/SECURITY.md)
 
@@ -256,7 +256,7 @@ Desktop System Monitorの第一者コードは[MIT License](../LICENSE)で提供
 - `SchemaVersion`: 5
 - 保存対象enumへ値を追加する場合は必ず`SchemaVersion`を上げ、migrationと旧版でのfuture-schema read-only動作を同じ変更に含める。versionを据え置いたまま未知enum文字列を追加すると、旧版は破損設定と区別できないため禁止する。
 - `SamplingIntervalSeconds`: 0.5〜5.0 の範囲でクランプ
-- `UiScalePercent`: 75〜200
+- `UiScalePercent`: 50〜200
 - `DisplayMode`: `Standard`（通常幅280 DIP、既定）または`Reduced`（縮小表示150 DIP）。設定画面またはタスクトレイから切替でき、両モードに`UiScalePercent`を適用する
 - `LayerMode`: `AlwaysOnTop`（新規既定、透明オーバーレイ推奨）/ `OnDesktop` / `Normal`（bottom-most失敗時の安全フォールバック）。保存済みの明示値は維持する
 - `ClickThrough`: bool

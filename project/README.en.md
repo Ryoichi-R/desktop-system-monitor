@@ -11,7 +11,7 @@ and battery values while omitting secondary details such as temperatures,
 frequencies, power, capacity breakdowns, disk rates, CPU/MEM/GPU/DISK peak
 markers, and battery subtext. When network peaks are enabled, Reduced also
 shows the configured receive and send maxima for the last x seconds.
-Both widths use the configured 75–200% scale, and the choice persists across
+Both widths use the configured 50–200% scale, and the choice persists across
 restart. With EdgeFade, the background-only area extends around all four sides
 of the information area, so the outer window is wider than the selected width.
 

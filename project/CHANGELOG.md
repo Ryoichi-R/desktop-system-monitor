@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- 0.4.0 lets the Windows widget scale go down to 50% (previously 75%) in both
+  the standard and reduced widths; the upper limit stays at 200% and the
+  default at 100%. The settings window rejects values outside 50–200% with a
+  message that names the range, and reports update-interval errors separately.
+  CPU, MEM, GPU and DISK peak markers stay at least one physical pixel wide
+  below 100%. The settings format and schema version are unchanged.
+  **Compatibility:** 0.3.x clamps a saved scale below 75% to 75% when it loads
+  the file, and it can save settings on its own (layer fallback, battery
+  learning). Starting an older build therefore may rewrite a 50–74% scale to
+  75%. The macOS evaluation build keeps its own 50–150% scale setting.
+
 - 0.3.5 computes Windows high-load process rates from the monotonic timer, so
   a wall-clock change no longer turns their CPU and I/O rates into `N/A`. An
   unreadable settings file (for example, denied by its ACL) now falls back to

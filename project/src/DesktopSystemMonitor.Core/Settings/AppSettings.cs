@@ -49,11 +49,21 @@ public enum WindowPlacementAnchor
 public sealed record AppSettings
 {
     public const int CurrentSchemaVersion = 5;
+    public const double MinUiScalePercent = 50;
+    public const double MaxUiScalePercent = 200;
+    public const double DefaultUiScalePercent = 100;
+
+    /// <summary>
+    /// Returns whether a value entered in the settings UI can be saved as-is.
+    /// Values read from a settings file are clamped by <see cref="Normalized"/> instead.
+    /// </summary>
+    public static bool IsValidUiScalePercent(double value) =>
+        double.IsFinite(value) && value is >= MinUiScalePercent and <= MaxUiScalePercent;
 
     public int SchemaVersion { get; init; } = CurrentSchemaVersion;
 
     public double SamplingIntervalSeconds { get; init; } = 1.0;
-    public double UiScalePercent { get; init; } = 100.0;
+    public double UiScalePercent { get; init; } = DefaultUiScalePercent;
     public WidgetDisplayMode DisplayMode { get; init; } = WidgetDisplayMode.Standard;
     public double Opacity { get; init; } = 1.0;
     public bool BackgroundEnabled { get; init; }
@@ -128,7 +138,9 @@ public sealed record AppSettings
         }
         interval = Math.Clamp(interval, 0.5, 5.0);
 
-        double scale = double.IsFinite(UiScalePercent) ? Math.Clamp(UiScalePercent, 75, 200) : 100;
+        double scale = double.IsFinite(UiScalePercent)
+            ? Math.Clamp(UiScalePercent, MinUiScalePercent, MaxUiScalePercent)
+            : DefaultUiScalePercent;
         WidgetDisplayMode displayMode = Enum.IsDefined(DisplayMode)
             ? DisplayMode
             : WidgetDisplayMode.Standard;

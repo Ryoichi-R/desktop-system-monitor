@@ -67,6 +67,38 @@ public class SettingsStoreTests : IDisposable
         Assert.Equal("#FFEF9F27", settings.TxAccentColor);
     }
 
+    [Theory]
+    [InlineData(50)]
+    [InlineData(60)]
+    [InlineData(62.5)]
+    [InlineData(74)]
+    [InlineData(75)]
+    [InlineData(85)]
+    [InlineData(100)]
+    [InlineData(200)]
+    public void ui_scale_down_to_50_percent_round_trips_through_store(double scalePercent)
+    {
+        var store = new FileSystemSettingsStore(_path);
+        store.Save(new AppSettings { UiScalePercent = scalePercent }.Normalized());
+
+        Assert.Equal(scalePercent, new FileSystemSettingsStore(_path).Load().UiScalePercent);
+        Assert.Equal(
+            scalePercent,
+            JsonNode.Parse(File.ReadAllText(_path))!["UiScalePercent"]!.GetValue<double>());
+    }
+
+    [Theory]
+    [InlineData("""{"SchemaVersion":5,"UiScalePercent":49}""", 50)]
+    [InlineData("""{"SchemaVersion":5,"UiScalePercent":201}""", 200)]
+    [InlineData("""{"SchemaVersion":5,"UiScalePercent":60}""", 60)]
+    [InlineData("""{"SchemaVersion":5}""", 100)]
+    public void ui_scale_read_from_file_is_clamped_instead_of_rejected(string json, double expected)
+    {
+        File.WriteAllText(_path, json);
+
+        Assert.Equal(expected, new FileSystemSettingsStore(_path).Load().UiScalePercent);
+    }
+
     [Fact]
     public void save_then_load_round_trips_customized_values()
     {

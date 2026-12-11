@@ -232,10 +232,14 @@ public partial class MainWindow : Window
         Height = informationHeight * scale * (1d + (2d * fadeExpansionRatio));
         _requiredWindowSizeDip = new Size(Width, Height);
         Visibility metricPeakVisibility = !reduced && normalized.ShowRecentPeaks ? Visibility.Visible : Visibility.Collapsed;
-        CpuPeakMarker.Visibility = metricPeakVisibility;
-        MemoryPeakMarker.Visibility = metricPeakVisibility;
-        GpuPeakMarker.Visibility = metricPeakVisibility;
-        DiskPeakMarker.Visibility = metricPeakVisibility;
+        double peakMarkerWidth = GetPeakMarkerWidth(scale);
+        foreach (FrameworkElement marker in new FrameworkElement[] { CpuPeakMarker, MemoryPeakMarker, GpuPeakMarker, DiskPeakMarker })
+        {
+            marker.Visibility = metricPeakVisibility;
+            marker.Width = peakMarkerWidth;
+            // Keep the right edge where the 1-DIP marker used to end, so a 100% peak stays inside the bar.
+            marker.Margin = new Thickness(1d - peakMarkerWidth, 0d, 0d, 0d);
+        }
         NetworkPeakRow.Visibility = !reduced && normalized.EffectiveShowNetworkPeaks ? Visibility.Visible : Visibility.Collapsed;
         FontFamily = new MediaFontFamily(normalized.FontFamilyName);
         Resources["WidgetForeground"] = new SolidColorBrush((MediaColor)MediaColorConverter.ConvertFromString(normalized.ForegroundColor));
@@ -253,6 +257,17 @@ public partial class MainWindow : Window
         }
         Opacity = 1d;
     }
+
+    /// <summary>
+    /// Width of a peak marker before <see cref="WidgetRoot"/>'s scale transform.
+    /// Below 100% the 1-DIP marker would render narrower than one physical pixel
+    /// (0.5 px at 50% on a 96-DPI display) and could vanish under layout rounding,
+    /// so the local width is widened to a whole number that renders at least 1 DIP.
+    /// </summary>
+    internal static double GetPeakMarkerWidth(double scale) =>
+        double.IsFinite(scale) && scale is > 0 and < 1
+            ? Math.Ceiling((1d / scale) - 1e-9)
+            : 1d;
 
     /// <summary>
     /// Outer window size derived from the appearance settings. WPF can rewrite

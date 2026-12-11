@@ -223,6 +223,8 @@ public sealed class MainWindowLayoutTests
     }
 
     [Theory]
+    [InlineData(50)]
+    [InlineData(62.5)]
     [InlineData(75)]
     [InlineData(100)]
     [InlineData(125)]
@@ -777,6 +779,8 @@ public sealed class MainWindowLayoutTests
     }
 
     [Theory]
+    [InlineData(50)]
+    [InlineData(62.5)]
     [InlineData(75)]
     [InlineData(100)]
     [InlineData(125)]
@@ -870,7 +874,7 @@ public sealed class MainWindowLayoutTests
             {
                 viewModel.NetworkRx = value;
                 viewModel.NetworkTx = value;
-                foreach (double scalePercent in new[] { 75d, 100d, 125d, 150d, 200d })
+                foreach (double scalePercent in new[] { 50d, 62.5d, 75d, 100d, 125d, 150d, 200d })
                 {
                     window.ApplyVisualSettings(new AppSettings
                     {
@@ -1093,6 +1097,8 @@ public sealed class MainWindowLayoutTests
     }
 
     [Theory]
+    [InlineData(50)]
+    [InlineData(62.5)]
     [InlineData(75)]
     [InlineData(100)]
     [InlineData(125)]
@@ -1135,6 +1141,8 @@ public sealed class MainWindowLayoutTests
     }
 
     [Theory]
+    [InlineData(50)]
+    [InlineData(62.5)]
     [InlineData(75)]
     [InlineData(100)]
     [InlineData(125)]
@@ -1304,6 +1312,327 @@ public sealed class MainWindowLayoutTests
             var pixels = new byte[stride * height];
             bitmap.CopyPixels(pixels, stride, 0);
             return new RenderedOverlay(pixels, width, height);
+        });
+    }
+
+    [Fact]
+    public void settings_window_labels_scale_range_as_50_to_200_percent()
+    {
+        RunInSta(() =>
+        {
+            var window = new SettingsWindow(new AppSettings().Normalized());
+            Layout(window);
+
+            Assert.Contains(Descendants(window).OfType<TextBlock>(), text => text.Text == "表示倍率（50～200%）");
+            Assert.DoesNotContain(Descendants(window).OfType<TextBlock>(), text => text.Text.Contains("75～200", StringComparison.Ordinal));
+        });
+    }
+
+    [Theory]
+    [InlineData("50", 50)]
+    [InlineData("60", 60)]
+    [InlineData("62.5", 62.5)]
+    [InlineData("74", 74)]
+    [InlineData("75", 75)]
+    [InlineData("100", 100)]
+    [InlineData("200", 200)]
+    public void settings_window_saves_scale_from_50_to_200_percent_and_shows_it_again(string text, double expected)
+    {
+        RunInSta(() =>
+        {
+            AppSettings current = new AppSettings { UiScalePercent = 85 }.Normalized();
+            var window = new SettingsWindow(current);
+            Assert.Equal("85", window.ScaleBox.Text);
+            window.ScaleBox.Text = text;
+            window.Loaded += (_, _) => window.SaveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+            Assert.True(window.ShowDialog());
+            Assert.Equal(expected, window.Result?.UiScalePercent);
+            AppSettings saved = SettingsEditMerge.Merge(current, window.Result!).Normalized();
+            Assert.Equal(expected, saved.UiScalePercent);
+            Assert.Equal(expected.ToString(CultureInfo.InvariantCulture), new SettingsWindow(saved).ScaleBox.Text);
+        });
+    }
+
+    [Theory]
+    [InlineData("49.9")]
+    [InlineData("49")]
+    [InlineData("200.1")]
+    [InlineData("")]
+    [InlineData("abc")]
+    [InlineData("NaN")]
+    [InlineData("Infinity")]
+    [InlineData("-Infinity")]
+    public void settings_window_rejects_scale_outside_50_to_200_percent_with_the_range(string text)
+    {
+        RunInSta(() =>
+        {
+            bool saved = false;
+            AppSettings settings = new AppSettings { UiScalePercent = 85 }.Normalized();
+            var window = new SettingsWindow(settings, SettingsDialogContext.Unknown, () => settings, null,
+                (_, _) => { saved = true; return "unexpected save"; });
+            window.ScaleBox.Text = text;
+
+            window.SaveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+            Assert.False(saved);
+            Assert.Null(window.Result);
+            Assert.Equal(0, window.CategoryTabs.SelectedIndex);
+            Assert.Equal(SettingsWindow.UiScaleValidationMessage, window.ValidationMessage.Text);
+            Assert.Contains("50～200%", window.ValidationMessage.Text, StringComparison.Ordinal);
+            Assert.Equal(85, settings.UiScalePercent);
+        });
+    }
+
+    [Theory]
+    [InlineData("50")]
+    [InlineData("49.9")]
+    public void settings_window_cancel_after_scale_edit_keeps_previous_scale(string text)
+    {
+        RunInSta(() =>
+        {
+            bool saved = false;
+            AppSettings settings = new AppSettings { UiScalePercent = 85 }.Normalized();
+            var window = new SettingsWindow(settings, SettingsDialogContext.Unknown, () => settings, null,
+                (_, _) => { saved = true; return "unexpected save"; });
+            window.ScaleBox.Text = text;
+            bool rejectedFirst = !SettingsWindow.TryParseUiScalePercent(text, out _);
+            window.Loaded += (_, _) =>
+            {
+                if (rejectedFirst)
+                {
+                    // Error first, then cancel.
+                    window.SaveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert.Equal(SettingsWindow.UiScaleValidationMessage, window.ValidationMessage.Text);
+                }
+                window.DialogResult = false;
+            };
+
+            Assert.False(window.ShowDialog());
+            Assert.False(saved);
+            Assert.Null(window.Result);
+            Assert.Equal(85, settings.UiScalePercent);
+            Assert.Equal("85", new SettingsWindow(settings).ScaleBox.Text);
+        });
+    }
+
+    [Theory]
+    [InlineData(50)]
+    [InlineData(62.5)]
+    [InlineData(74)]
+    [InlineData(100)]
+    public void peak_markers_cover_at_least_one_physical_pixel_at_96_dpi(double scalePercent)
+    {
+        RunInSta(() =>
+        {
+            // Rendering at 96 DPI corresponds to an OS display scale of 100%. With
+            // SnapsToDevicePixels a marker narrower than one pixel renders as either a full
+            // pixel or nothing depending on its sub-pixel position, so sweep the offset
+            // across more than one rendered DIP and require every position to cover a pixel.
+            (byte[] Pixels, int Width, int Height) Render(bool showPeaks, double offset)
+            {
+                var viewModel = new MetricViewModel
+                {
+                    CpuPeakOffset = offset,
+                    MemoryPeakOffset = offset,
+                    GpuPeakOffset = offset,
+                    DiskPeakOffset = offset,
+                };
+                var window = new MainWindow { ViewModel = viewModel };
+                window.ApplyVisualSettings(new AppSettings
+                {
+                    UiScalePercent = scalePercent,
+                    ShowRecentPeaks = showPeaks,
+                    // Keep the network peak text hidden so only the bar markers differ.
+                    ShowNetworkPeaks = false,
+                    ShowDiskMetrics = true,
+                }.Normalized());
+                Layout(window);
+                int width = (int)Math.Ceiling(window.Width);
+                int height = (int)Math.Ceiling(window.Height);
+                var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                bitmap.Render(window);
+                var pixels = new byte[width * 4 * height];
+                bitmap.CopyPixels(pixels, width * 4, 0);
+                window.Close();
+                return (pixels, width, height);
+            }
+
+            var without = Render(showPeaks: false, offset: 0);
+            double[] offsets = [0d, 225d, .. Enumerable.Range(0, 23).Select(step => 30d + (step * 0.1))];
+            var failures = new System.Collections.Generic.List<string>();
+            foreach (double offset in offsets)
+            {
+                var with = Render(showPeaks: true, offset);
+                Assert.Equal(without.Width, with.Width);
+                Assert.Equal(without.Height, with.Height);
+                int bestScanlineCoverage = 0;
+                for (int y = 0; y < with.Height; y++)
+                {
+                    int coverage = 0;
+                    for (int x = 0; x < with.Width; x++)
+                    {
+                        int index = (((y * with.Width) + x) * 4) + 3;
+                        coverage += Math.Max(0, with.Pixels[index] - without.Pixels[index]);
+                    }
+                    bestScanlineCoverage = Math.Max(bestScanlineCoverage, coverage);
+                }
+                if (bestScanlineCoverage < 230)
+                {
+                    failures.Add(string.Create(CultureInfo.InvariantCulture, $"{offset:F1}:{bestScanlineCoverage / 255d:F2}px"));
+                }
+            }
+
+            Assert.True(failures.Count == 0, $"Peak markers cover less than one physical pixel at {scalePercent}%: {string.Join(", ", failures)}");
+        });
+    }
+
+    [Fact]
+    public void settings_window_reports_interval_errors_separately_from_scale()
+    {
+        RunInSta(() =>
+        {
+            var window = new SettingsWindow(new AppSettings().Normalized());
+            window.IntervalBox.Text = "0.4";
+            window.ScaleBox.Text = "50";
+
+            window.SaveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+            Assert.Null(window.Result);
+            Assert.Contains("更新間隔", window.ValidationMessage.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("表示倍率", window.ValidationMessage.Text, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData(WidgetDisplayMode.Standard, false)]
+    [InlineData(WidgetDisplayMode.Standard, true)]
+    [InlineData(WidgetDisplayMode.Reduced, false)]
+    [InlineData(WidgetDisplayMode.Reduced, true)]
+    public void fifty_percent_halves_the_information_area_and_window_outline(WidgetDisplayMode mode, bool edgeFade)
+    {
+        RunInSta(() =>
+        {
+            AppSettings Settings(double scalePercent) => new AppSettings
+            {
+                DisplayMode = mode,
+                UiScalePercent = scalePercent,
+                ShowDiskMetrics = true,
+                BackgroundEnabled = edgeFade,
+                BackgroundOpacity = 0.5,
+                BackgroundFillMode = edgeFade ? BackgroundFillMode.EdgeFade : BackgroundFillMode.Solid,
+                BackgroundEdgeFadePercent = 25,
+            }.Normalized();
+            var full = new MainWindow { ViewModel = MaxContentViewModel() };
+            full.ApplyVisualSettings(Settings(100));
+            Layout(full);
+            var half = new MainWindow { ViewModel = MaxContentViewModel() };
+            half.ApplyVisualSettings(Settings(50));
+            Layout(half);
+
+            Rect fullInformation = full.WidgetRoot.TransformToAncestor(full).TransformBounds(new Rect(full.WidgetRoot.RenderSize));
+            Rect halfInformation = half.WidgetRoot.TransformToAncestor(half).TransformBounds(new Rect(half.WidgetRoot.RenderSize));
+            Assert.InRange(Math.Abs(halfInformation.Width - (fullInformation.Width / 2)), 0, 0.5);
+            Assert.InRange(Math.Abs(halfInformation.Height - (fullInformation.Height / 2)), 0, 0.5);
+            Assert.InRange(Math.Abs(half.Width - (full.Width / 2)), 0, 0.5);
+            Assert.InRange(Math.Abs(half.Height - (full.Height / 2)), 0, 0.5);
+            Assert.InRange(Math.Abs(half.RequiredWindowSizeDip.Width - (full.RequiredWindowSizeDip.Width / 2)), 0, 0.5);
+            Assert.InRange(Math.Abs(half.RequiredWindowSizeDip.Height - (full.RequiredWindowSizeDip.Height / 2)), 0, 0.5);
+        });
+    }
+
+    [Fact]
+    public void scale_round_trip_and_display_mode_switches_keep_the_selected_scale()
+    {
+        RunInSta(() =>
+        {
+            var window = new MainWindow { ViewModel = MaxContentViewModel() };
+            (double Scale, WidgetDisplayMode Mode)[] steps =
+            [
+                (50, WidgetDisplayMode.Standard),
+                (200, WidgetDisplayMode.Standard),
+                (50, WidgetDisplayMode.Standard),
+                (50, WidgetDisplayMode.Reduced),
+                (50, WidgetDisplayMode.Standard),
+            ];
+            foreach ((double scalePercent, WidgetDisplayMode mode) in steps)
+            {
+                window.ApplyVisualSettings(new AppSettings { UiScalePercent = scalePercent, DisplayMode = mode }.Normalized());
+                Layout(window);
+
+                double scale = scalePercent / 100d;
+                double baseWidth = mode == WidgetDisplayMode.Reduced ? 150d : 280d;
+                var transform = Assert.IsType<ScaleTransform>(window.WidgetRoot.LayoutTransform);
+                Assert.Equal(scale, transform.ScaleX, 10);
+                Assert.Equal(scale, transform.ScaleY, 10);
+                Assert.Equal(baseWidth, window.WidgetRoot.Width);
+                Assert.InRange(Math.Abs(window.Width - (baseWidth * scale)), 0, 0.5);
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(0.5, 2)]
+    [InlineData(0.6, 2)]
+    [InlineData(0.625, 2)]
+    [InlineData(0.74, 2)]
+    [InlineData(0.75, 2)]
+    [InlineData(0.85, 2)]
+    [InlineData(1.0, 1)]
+    [InlineData(1.4, 1)]
+    [InlineData(2.0, 1)]
+    [InlineData(double.NaN, 1)]
+    public void peak_marker_local_width_is_a_whole_number_covering_one_dip(double scale, double expected)
+    {
+        double width = MainWindow.GetPeakMarkerWidth(scale);
+
+        Assert.Equal(expected, width);
+        if (double.IsFinite(scale))
+        {
+            Assert.True(width * scale >= 1d);
+        }
+    }
+
+    [Theory]
+    [InlineData(50, 0)]
+    [InlineData(50, 225)]
+    [InlineData(62.5, 225)]
+    [InlineData(74, 225)]
+    [InlineData(75, 225)]
+    [InlineData(100, 225)]
+    [InlineData(200, 225)]
+    public void peak_markers_render_at_least_one_dip_and_end_inside_their_bar(double scalePercent, double offset)
+    {
+        RunInSta(() =>
+        {
+            MetricViewModel viewModel = MaxContentViewModel();
+            var window = new MainWindow { ViewModel = viewModel };
+            window.ApplyVisualSettings(new AppSettings
+            {
+                UiScalePercent = scalePercent,
+                ShowRecentPeaks = true,
+                ShowDiskMetrics = true,
+            }.Normalized());
+            viewModel.CpuPeakOffset = offset;
+            viewModel.MemoryPeakOffset = offset;
+            viewModel.GpuPeakOffset = offset;
+            viewModel.DiskPeakOffset = offset;
+            Layout(window);
+            // Layout rounding snaps the bar and the marker to device pixels in their unscaled
+            // coordinates, so allow one such pixel after the scale transform.
+            double roundingTolerance = (scalePercent / 100d / VisualTreeHelper.GetDpi(window).PixelsPerDip) + 0.01;
+
+            foreach (Rectangle marker in new[] { window.CpuPeakMarker, window.MemoryPeakMarker, window.GpuPeakMarker, window.DiskPeakMarker })
+            {
+                Assert.Equal(Visibility.Visible, marker.Visibility);
+                var bar = Assert.IsAssignableFrom<FrameworkElement>(VisualTreeHelper.GetParent(marker));
+                Rect markerBounds = marker.TransformToAncestor(window).TransformBounds(new Rect(marker.RenderSize));
+                Rect barBounds = bar.TransformToAncestor(window).TransformBounds(new Rect(bar.RenderSize));
+                Assert.True(markerBounds.Width >= 0.999, $"{marker.Name} is {markerBounds.Width} DIP wide at {scalePercent}%.");
+                Assert.True(markerBounds.Height > 0, $"{marker.Name} has no height at {scalePercent}%.");
+                Assert.True(markerBounds.Right <= barBounds.Right + roundingTolerance, $"{marker.Name} ends at {markerBounds.Right} past {barBounds.Right} at {scalePercent}%.");
+                Assert.True(markerBounds.Left >= barBounds.Left - markerBounds.Width - roundingTolerance, $"{marker.Name} starts at {markerBounds.Left} before {barBounds.Left} at {scalePercent}%.");
+            }
         });
     }
 

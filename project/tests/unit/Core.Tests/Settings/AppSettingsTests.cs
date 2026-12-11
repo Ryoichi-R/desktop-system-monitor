@@ -226,4 +226,44 @@ public sealed class AppSettingsTests
     [InlineData(101, null)]
     public void manual_battery_target_range_is_enforced(int input, int? expected) =>
         Assert.Equal(expected, new AppSettings { BatteryChargeTargetPercent = input }.Normalized().BatteryChargeTargetPercent);
+
+    [Fact]
+    public void ui_scale_defaults_to_100_percent()
+    {
+        Assert.Equal(100, new AppSettings().UiScalePercent);
+        Assert.Equal(100, new AppSettings().Normalized().UiScalePercent);
+    }
+
+    [Theory]
+    [InlineData(49, 50)]
+    [InlineData(49.9, 50)]
+    [InlineData(50, 50)]
+    [InlineData(60, 60)]
+    [InlineData(62.5, 62.5)]
+    [InlineData(74, 74)]
+    [InlineData(75, 75)]
+    [InlineData(85, 85)]
+    [InlineData(200, 200)]
+    [InlineData(200.1, 200)]
+    [InlineData(201, 200)]
+    [InlineData(double.NaN, 100)]
+    [InlineData(double.PositiveInfinity, 100)]
+    [InlineData(double.NegativeInfinity, 100)]
+    public void ui_scale_is_clamped_to_50_through_200_percent(double input, double expected) =>
+        Assert.Equal(expected, new AppSettings { UiScalePercent = input }.Normalized().UiScalePercent);
+
+    [Theory]
+    [InlineData(50, true)]
+    [InlineData(62.5, true)]
+    [InlineData(100, true)]
+    [InlineData(200, true)]
+    [InlineData(49.9, false)]
+    [InlineData(200.1, false)]
+    [InlineData(0, false)]
+    [InlineData(-50, false)]
+    [InlineData(double.NaN, false)]
+    [InlineData(double.PositiveInfinity, false)]
+    [InlineData(double.NegativeInfinity, false)]
+    public void ui_scale_input_validation_accepts_only_50_through_200_percent(double input, bool expected) =>
+        Assert.Equal(expected, AppSettings.IsValidUiScalePercent(input));
 }

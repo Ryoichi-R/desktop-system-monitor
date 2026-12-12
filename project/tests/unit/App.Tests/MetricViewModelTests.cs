@@ -11,6 +11,73 @@ namespace DesktopSystemMonitor.App.Tests;
 public sealed class MetricViewModelTests
 {
     [Fact]
+    public void only_peaks_for_changed_gpu_or_network_selections_are_reset()
+    {
+        var vm = new MetricViewModel();
+        var settings = new AppSettings
+        {
+            ShowRecentPeaks = true,
+            PinnedGpuLuidHex = "0x0A",
+            SelectedNetworkAdapterLuids = [1, 3],
+        };
+        var gpu = new GpuAdapterSnapshot
+        {
+            Luid = 10,
+            DisplayName = "GPU",
+            UtilizationStatus = MetricStatus.Ok,
+            UtilizationPercent = 90,
+            BusiestEngineType = "3D",
+            MemoryStatus = MetricStatus.Unavailable,
+            DedicatedUsageBytes = 0,
+            DedicatedLimitBytes = 0,
+            IsIntegrated = false,
+        };
+        var network = new NetworkSnapshot
+        {
+            Adapters = [],
+            AggregateStatus = MetricStatus.Ok,
+            AggregateBytesReceivedPerSecond = 50_000_000,
+            AggregateBytesSentPerSecond = 25_000_000,
+        };
+        void Apply(int seconds) => vm.Apply(MetricSnapshot.Warmup(DateTimeOffset.UnixEpoch.AddSeconds(seconds)) with
+        {
+            Gpu = new GpuSnapshot { Adapters = [gpu], OverallStatus = MetricStatus.Ok, PreferredAdapterLuid = settings.PinnedGpuLuidHex is null ? null : gpu.Luid },
+            Network = network,
+        }, RateUnitSystem.DecimalBytes, settings);
+
+        Apply(0);
+        gpu = gpu with { UtilizationPercent = 10 };
+        network = network with { AggregateBytesReceivedPerSecond = 1000, AggregateBytesSentPerSecond = 500 };
+        settings = settings with { PinnedGpuLuidHex = "a", SelectedNetworkAdapterLuids = [3, 1, 3] };
+        Apply(1);
+        Assert.Equal(202.5, vm.GpuPeakOffset);
+        Assert.Equal("50.0 MB/s", vm.NetworkPeakRx);
+        Assert.Equal("25.0 MB/s", vm.NetworkPeakTx);
+
+        settings = settings with { PinnedGpuLuidHex = "2" };
+        vm.ApplyPeakSelection(settings);
+        Assert.Equal(0, vm.GpuPeakOffset);
+        gpu = gpu with { Luid = 2 };
+        Apply(2);
+        Assert.Equal(22.5, vm.GpuPeakOffset);
+        Assert.Equal("50.0 MB/s", vm.NetworkPeakRx);
+
+        settings = settings with { SelectedNetworkAdapterLuids = [2] };
+        gpu = gpu with { UtilizationPercent = 5 };
+        Apply(3);
+        Assert.Equal(22.5, vm.GpuPeakOffset);
+        Assert.Equal("1.00 KB/s", vm.NetworkPeakRx);
+        Assert.Equal("500 B/s", vm.NetworkPeakTx);
+
+        settings = settings with { PinnedGpuLuidHex = null };
+        Apply(4);
+        Assert.Equal(11.25, vm.GpuPeakOffset);
+        gpu = gpu with { Luid = 10, UtilizationPercent = 1 };
+        Apply(5);
+        Assert.Equal(11.25, vm.GpuPeakOffset);
+    }
+
+    [Fact]
     public void single_power_sensor_on_another_adapter_is_not_displayed()
     {
         var intel = new GpuAdapterSnapshot
@@ -38,6 +105,38 @@ public sealed class MetricViewModelTests
         Assert.Equal(PowerFormatter.Unavailable, vm.GpuPower);
         vm.Apply(snapshot with { Gpu = gpu with { PreferredAdapterLuid = 2 } }, RateUnitSystem.DecimalBytes);
         Assert.Equal(PowerFormatter.FormatWatts(42), vm.GpuPower);
+    }
+
+    [Fact]
+    public void disk_peak_survives_missing_samples_but_clears_when_the_selected_disk_changes()
+    {
+        var vm = new MetricViewModel();
+        var settings = new AppSettings { ShowRecentPeaks = true, ShowDiskMetrics = true };
+        void Apply(int seconds, DiskSnapshot disk) =>
+            vm.Apply(MetricSnapshot.Warmup(DateTimeOffset.UnixEpoch.AddSeconds(seconds)) with { Disk = disk },
+                RateUnitSystem.DecimalBytes, settings);
+
+        var first = DiskSnapshot.Warmup() with { Status = MetricStatus.Ok, SelectedDiskNumber = 0, ActivePercent = 90 };
+        Apply(0, first);
+        Apply(1, DiskSnapshot.Unavailable());
+        Assert.Equal(202.5, vm.DiskPeakOffset);
+        Apply(2, DiskSnapshot.Warmup() with { SelectedDiskNumber = 1 });
+        Assert.Equal(0, vm.DiskPeakOffset);
+        Apply(3, first with { SelectedDiskNumber = 1, ActivePercent = 10 });
+        Assert.Equal(22.5, vm.DiskPeakOffset);
+
+        settings = settings with { SelectedPhysicalDiskNumber = 2 };
+        Apply(4, DiskSnapshot.Unavailable());
+        Assert.Equal(0, vm.DiskPeakOffset);
+
+        Apply(5, first with { SelectedDiskNumber = 2 });
+        Apply(6, DiskSnapshot.Unavailable());
+        Assert.Equal(202.5, vm.DiskPeakOffset);
+        settings = settings with { SelectedPhysicalDiskNumber = null };
+        Apply(7, DiskSnapshot.Unavailable());
+        Assert.Equal(0, vm.DiskPeakOffset);
+        Apply(8, first with { ActivePercent = 10 });
+        Assert.Equal(22.5, vm.DiskPeakOffset);
     }
 
     [Fact]

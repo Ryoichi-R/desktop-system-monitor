@@ -49,9 +49,9 @@
     </Border.ContextMenu>
     <Viewbox Stretch="Fill">
       <Grid x:Name="WidgetContent" Width="280" Height="220">
-        <StackPanel x:Name="StandardContentPanel" Width="280" Height="220" Margin="0">
+        <StackPanel x:Name="StandardContentPanel" Width="280" Margin="0">
         <StackPanel Margin="8" Spacing="4">
-          <Grid Height="48" RowDefinitions="29,14,0,5" ColumnDefinitions="38,92,*" ToolTip.Tip="CPU">
+          <Grid x:Name="StandardCpuRow" Height="48" RowDefinitions="29,14,0,5" ColumnDefinitions="38,92,*" ToolTip.Tip="CPU">
             <TextBlock Classes="label" Text="CPU" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0">
               <TextBlock x:Name="CpuText" Text="N/A" FontSize="24" FontWeight="SemiBold" />
@@ -65,7 +65,7 @@
               </Rectangle>
             </Border>
           </Grid>
-          <Grid Height="48" RowDefinitions="29,14,0,5" ColumnDefinitions="38,92,*" ToolTip.Tip="MEM">
+          <Grid x:Name="StandardMemoryRow" Height="48" RowDefinitions="29,14,0,5" ColumnDefinitions="38,92,*" ToolTip.Tip="MEM">
             <TextBlock Classes="label" Text="MEM" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0">
               <TextBlock x:Name="MemoryText" Text="N/A" FontSize="24" FontWeight="SemiBold" />
@@ -78,7 +78,7 @@
               </Rectangle>
             </Border>
           </Grid>
-          <Grid Height="48" RowDefinitions="29,14,0,5" ColumnDefinitions="38,92,*" ToolTip.Tip="GPU使用率・推定温度・消費電力">
+          <Grid x:Name="StandardGpuRow" Height="48" RowDefinitions="29,14,0,5" ColumnDefinitions="38,92,*" ToolTip.Tip="GPU使用率・推定温度・消費電力">
             <TextBlock Classes="label" Text="GPU" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0">
               <TextBlock x:Name="GpuText" Text="N/A" FontSize="24" FontWeight="SemiBold" />
@@ -92,7 +92,7 @@
               </Rectangle>
             </Border>
           </Grid>
-          <Grid Height="48" RowDefinitions="29,19" ColumnDefinitions="38,*,*" ToolTip.Tip="Ethernet／Wi-Fiの送受信速度合計（仮想インターフェースは除外）">
+          <Grid x:Name="StandardNetworkRow" Height="48" RowDefinitions="29,19" ColumnDefinitions="38,*,*" ToolTip.Tip="Ethernet／Wi-Fiの送受信速度合計（仮想インターフェースは除外）">
             <TextBlock Classes="label" Text="NET" />
             <TextBlock x:Name="NetworkReceiveValue" Grid.Column="1" FontSize="15" FontWeight="SemiBold" TextAlignment="Right" VerticalAlignment="Center"><Run Foreground="#FF5DCAA5" Text="▼ " /><Run x:Name="NetworkReceiveText" Text="N/A" /></TextBlock>
             <TextBlock x:Name="NetworkSendValue" Grid.Column="2" FontSize="15" FontWeight="SemiBold" TextAlignment="Right" VerticalAlignment="Center"><Run Foreground="#FFEF9F27" Text="▲ " /><Run x:Name="NetworkSendText" Text="N/A" /></TextBlock>
@@ -104,9 +104,9 @@
           </Grid>
         </StackPanel>
         </StackPanel>
-        <StackPanel x:Name="ReducedContentPanel" Width="150" Height="236" Margin="0" IsVisible="False">
+        <StackPanel x:Name="ReducedContentPanel" Width="150" Margin="0" IsVisible="False">
           <StackPanel Margin="8" Spacing="4">
-            <Grid Height="48" RowDefinitions="29,14,0,5" ColumnDefinitions="32,*" ToolTip.Tip="CPU">
+            <Grid x:Name="ReducedCpuRow" Height="48" RowDefinitions="29,14,0,5" ColumnDefinitions="32,*" ToolTip.Tip="CPU">
               <TextBlock Classes="label" FontSize="10.5" Text="CPU" />
               <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                 <TextBlock x:Name="ReducedCpuText" Text="N/A" FontSize="22" FontWeight="SemiBold" />
@@ -122,7 +122,7 @@
                 </Rectangle>
               </Border>
             </Grid>
-            <Grid Height="48" RowDefinitions="29,14,0,5" ColumnDefinitions="32,*">
+            <Grid x:Name="ReducedMemoryRow" Height="48" RowDefinitions="29,14,0,5" ColumnDefinitions="32,*">
               <TextBlock Classes="label" FontSize="10.5" Text="MEM" />
               <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                 <TextBlock x:Name="ReducedMemoryText" Text="N/A" FontSize="22" FontWeight="SemiBold" />
@@ -134,7 +134,7 @@
                 </Rectangle>
               </Border>
             </Grid>
-            <Grid Height="48" RowDefinitions="29,14,0,5" ColumnDefinitions="32,*" ToolTip.Tip="GPU使用率・推定温度・消費電力">
+            <Grid x:Name="ReducedGpuRow" Height="48" RowDefinitions="29,14,0,5" ColumnDefinitions="32,*" ToolTip.Tip="GPU使用率・推定温度・消費電力">
               <TextBlock Classes="label" FontSize="10.5" Text="GPU" />
               <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                 <TextBlock x:Name="ReducedGpuText" Text="N/A" FontSize="22" FontWeight="SemiBold" />
@@ -150,7 +150,7 @@
                 </Rectangle>
               </Border>
             </Grid>
-            <Grid Height="64" RowDefinitions="24,16,12,12" ColumnDefinitions="42,10,*" ToolTip.Tip="Ethernet／Wi-Fiの送受信速度合計（仮想インターフェースは除外）">
+            <Grid x:Name="ReducedNetworkRow" Height="64" RowDefinitions="24,16,12,12" ColumnDefinitions="42,10,*" ToolTip.Tip="Ethernet／Wi-Fiの送受信速度合計（仮想インターフェースは除外）">
               <TextBlock Classes="label" FontSize="10.5" Text="NET" />
               <TextBlock Grid.Column="1" FontSize="13" Text="▼" Foreground="#FF5DCAA5" VerticalAlignment="Bottom" />
               <TextBlock x:Name="ReducedNetworkReceiveText" Grid.Column="2" FontSize="13" Text="N/A" TextAlignment="Right" VerticalAlignment="Bottom" />

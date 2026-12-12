@@ -1,4 +1,6 @@
+using Avalonia;
 using Avalonia.Controls;
+using DesktopSystemMonitor.Core.Formatting;
 using Avalonia.Input.Platform;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
@@ -10,6 +12,68 @@ namespace DesktopSystemMonitor.App.Avalonia.Tests;
 
 public sealed class MacSettingsWindowTests
 {
+    [AvaloniaFact]
+    public async Task Interval_Rejects_Invalid_Input_And_Final_Changes_Survive_Exit()
+    {
+        var store = new MemorySettingsStore();
+        await using (var monitor = new AvaloniaMainWindow())
+        {
+            monitor.EnableSettings(store);
+            var dialog = new MacSettingsWindow(monitor);
+            dialog.NetworkPeakInput.Value = 10;
+            foreach (var seconds in new[] { 0.5, 0.75, 1, 3.5, 5 })
+            {
+                dialog.IntervalInput.Text = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                dialog.CommitInterval();
+                Assert.Equal(seconds, monitor.Settings.SamplingIntervalSeconds);
+                Assert.Equal(seconds > 2.5, dialog.PeakWarning.IsVisible);
+            }
+            foreach (string invalid in new[] { "", "0,75", "NaN", "Infinity", "0.49", "5.01" })
+            {
+                dialog.IntervalInput.Text = invalid;
+                dialog.CommitInterval();
+                Assert.True(dialog.IntervalError.IsVisible);
+                Assert.Equal(5, monitor.Settings.SamplingIntervalSeconds);
+            }
+            dialog.UnitInput.SelectedIndex = 2;
+            monitor.SetVisibleRows(false, false, false, true);
+            Assert.False(dialog.Rows[3].IsEnabled);
+            Assert.True(dialog.Rows[0].IsEnabled);
+            dialog.Close();
+        }
+        Assert.Equal(5, store.Settings.SamplingIntervalSeconds);
+        Assert.Equal(RateUnitSystem.FixedKilobitsPerSecond, store.Settings.Unit);
+        Assert.Equal(1, store.Settings.RowCount);
+    }
+
+    [AvaloniaFact]
+    public async Task Row_Combinations_Keep_Preferred_Position_At_All_Scales()
+    {
+        var store = new MemorySettingsStore { Settings = new() { X = 10, Y = 390 } };
+        await using var window = new AvaloniaMainWindow();
+        window.EnableSettings(store);
+        var area = new PixelRect(0, 0, 600, 500);
+        foreach (var mode in new[] { WidgetDisplayMode.Standard, WidgetDisplayMode.Reduced })
+            foreach (double scale in new[] { 0.5, 1, 1.5 })
+            {
+                window.SetDisplayMode(mode);
+                window.SetWidgetScale(scale);
+                bool reduced = mode == WidgetDisplayMode.Reduced;
+                for (int mask = 15; mask >= 1; mask--)
+                {
+                    bool network = (mask & 8) != 0;
+                    window.SetVisibleRows((mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, network);
+                    int count = System.Numerics.BitOperations.PopCount((uint)mask);
+                    double height = (12 + 52 * count + (network && reduced ? 16 : 0)) * scale;
+                    Assert.Equal(height, window.Height);
+                    Assert.Equal((reduced ? 150 : 280) * scale, window.Width);
+                    window.RestorePosition(area, 1);
+                    Assert.Equal(Math.Min(390, 500 - (int)Math.Ceiling(height)), window.Position.Y);
+                    Assert.Equal(390, window.Settings.Y);
+                }
+            }
+    }
+
     [AvaloniaFact]
     public async Task Settings_Changes_Apply_Persist_And_Restore()
     {

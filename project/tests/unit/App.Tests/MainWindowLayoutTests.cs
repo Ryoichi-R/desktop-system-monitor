@@ -1222,6 +1222,28 @@ public sealed class MainWindowLayoutTests
         });
     }
 
+    [Theory]
+    [InlineData(false, 3)]
+    [InlineData(true, null)]
+    public void disconnected_disk_selection_is_kept_until_explicitly_changed(bool selectAuto, int? expected)
+    {
+        RunInSta(() =>
+        {
+            var current = new AppSettings { SelectedPhysicalDiskNumber = 3, ShowDiskMetrics = true }.Normalized();
+            var context = new SettingsDialogContext(OptionalTelemetryCapabilities.Unknown, ImmutableArray.Create(0), "");
+            var window = new SettingsWindow(current, context);
+            Assert.Equal(2, window.PhysicalDiskBox.SelectedIndex);
+            window.ScaleBox.Text = "120";
+            if (selectAuto) window.PhysicalDiskBox.SelectedIndex = 0;
+            window.Loaded += (_, _) => window.SaveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+            Assert.True(window.ShowDialog());
+            var saved = SettingsEditMerge.Merge(current, window.Result!).Normalized();
+            Assert.Equal(120, saved.UiScalePercent);
+            Assert.Equal(expected, saved.SelectedPhysicalDiskNumber);
+        });
+    }
+
     [Fact]
     public void settings_window_uses_preloaded_disk_context_without_native_enumeration()
     {

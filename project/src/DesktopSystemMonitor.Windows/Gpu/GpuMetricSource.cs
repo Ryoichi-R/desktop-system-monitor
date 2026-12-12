@@ -52,8 +52,8 @@ public sealed class GpuMetricSource : IGpuMetricSource
     private readonly Func<IGpuCounterQuery> _queryFactory;
     private readonly HashSet<string> _awaitingBaseline = new(StringComparer.Ordinal);
     private IGpuCounterQuery _query;
-    private DateTimeOffset _lastRefreshUtc = DateTimeOffset.MinValue;
-    private DateTimeOffset _lastDxgiEnumUtc = DateTimeOffset.MinValue;
+    private long _lastRefreshTicks;
+    private long _lastDxgiEnumTicks;
     private IReadOnlyList<DxgiAdapterInfo> _dxgi = Array.Empty<DxgiAdapterInfo>();
     private Dictionary<string, (ExpandedCounter Counter, bool IsEngine)> _instances = new(StringComparer.Ordinal);
     private int _samplesCollected;
@@ -94,16 +94,16 @@ public sealed class GpuMetricSource : IGpuMetricSource
         _queryFactory = queryFactory ?? throw new ArgumentNullException(nameof(queryFactory));
         _query = _queryFactory();
         RefreshWildcards(force: true);
-        _lastRefreshUtc = _clock.UtcNow;
+        _lastRefreshTicks = _clock.GetTimestampTicks();
     }
 
     public ValueTask<GpuSnapshot> SampleAsync(CancellationToken cancellationToken)
     {
-        DateTimeOffset now = _clock.UtcNow;
-        if (now - _lastRefreshUtc >= _refreshInterval)
+        long now = _clock.GetTimestampTicks();
+        if (_clock.TicksToSeconds(now - _lastRefreshTicks) >= _refreshInterval.TotalSeconds)
         {
             RefreshWildcards(force: false);
-            _lastRefreshUtc = now;
+            _lastRefreshTicks = now;
         }
 
         bool collected = _query.Collect();
@@ -205,7 +205,7 @@ public sealed class GpuMetricSource : IGpuMetricSource
         try
         {
             _dxgi = DxgiAdapterEnumerator.Enumerate();
-            _lastDxgiEnumUtc = _clock.UtcNow;
+            _lastDxgiEnumTicks = _clock.GetTimestampTicks();
         }
         catch
         {
@@ -233,7 +233,7 @@ public sealed class GpuMetricSource : IGpuMetricSource
         {
             RefreshWildcards(force: true);
             _samplesCollected = 0;
-            _lastRefreshUtc = _clock.UtcNow;
+            _lastRefreshTicks = _clock.GetTimestampTicks();
             _recovery.Reset();
             _memoryRecovery.Reset();
             previous.Dispose();
@@ -258,7 +258,7 @@ public sealed class GpuMetricSource : IGpuMetricSource
         {
             _dxgi = _dxgiOverride;
         }
-        else if (force || _clock.UtcNow - _lastDxgiEnumUtc >= TimeSpan.FromSeconds(30))
+        else if (force || _clock.TicksToSeconds(_clock.GetTimestampTicks() - _lastDxgiEnumTicks) >= 30)
         {
             try
             {
@@ -268,7 +268,7 @@ public sealed class GpuMetricSource : IGpuMetricSource
             {
                 _dxgi = Array.Empty<DxgiAdapterInfo>();
             }
-            _lastDxgiEnumUtc = _clock.UtcNow;
+            _lastDxgiEnumTicks = _clock.GetTimestampTicks();
         }
 
         var desired = new Dictionary<string, (ExpandedCounter Counter, bool IsEngine)>(StringComparer.Ordinal);

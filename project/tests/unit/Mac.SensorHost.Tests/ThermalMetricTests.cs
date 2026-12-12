@@ -7,6 +7,19 @@ namespace DesktopSystemMonitor.Mac.SensorHost.Tests;
 
 public sealed class ThermalMetricTests
 {
+    [Fact]
+    public void Power_Averages_Two_Five_Second_Intervals()
+    {
+        var energy = new FakeEnergy();
+        using var collector = new ThermalMetricCollector(new FakeTemperature(), energy);
+        var wall = DateTimeOffset.UnixEpoch;
+        collector.Sample(SensorHostMetrics.Empty, Tick(0), wall, 10);
+        energy.Joules = 10;
+        collector.Sample(SensorHostMetrics.Empty, Tick(5), wall.AddSeconds(5), 10);
+        energy.Joules = 20;
+        Assert.Equal(3, collector.Sample(SensorHostMetrics.Empty, Tick(10), wall.AddSeconds(10), 10).GpuPowerWatts.Value);
+    }
+
     private static long Tick(int n) => (n + 1L) * Stopwatch.Frequency;
     [Fact]
     public void Temperatures_Filter_Invalid_And_Partial_Data_And_Power_Smooths()

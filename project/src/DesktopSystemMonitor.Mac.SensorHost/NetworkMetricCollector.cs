@@ -16,13 +16,13 @@ internal sealed class NetworkMetricCollector(Func<NetworkCounter[]> read)
     private long _previousTime;
     private DateTimeOffset _previousWall;
 
-    internal SensorHostMetricGroup<SensorHostNetworkInterfaceReading> Sample(long now, DateTimeOffset wall)
+    internal SensorHostMetricGroup<SensorHostNetworkInterfaceReading> Sample(long now, DateTimeOffset wall, double maximumGapSeconds = SampleGapPolicy.MinimumSeconds)
     {
         try
         {
             var counters = read();
             double seconds = (now - _previousTime) / (double)Stopwatch.Frequency;
-            bool longGap = seconds <= 0 || seconds > 3 || (wall - _previousWall).TotalSeconds is < 0 or > 3;
+            bool longGap = SampleGapPolicy.IsDiscontinuous(seconds, wall - _previousWall, maximumGapSeconds);
             _previousTime = now;
             _previousWall = wall;
             var active = counters.Where(c => NetworkCounter.IsActive(c.Flags)

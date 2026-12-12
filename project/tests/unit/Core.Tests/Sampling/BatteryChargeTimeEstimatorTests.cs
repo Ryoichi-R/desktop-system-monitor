@@ -7,6 +7,20 @@ namespace DesktopSystemMonitor.Core.Tests.Sampling;
 public sealed class BatteryChargeTimeEstimatorTests
 {
     [Fact]
+    public void clock_rollback_starts_a_fresh_estimate()
+    {
+        var estimator = new BatteryChargeTimeEstimator();
+        var start = DateTimeOffset.UnixEpoch;
+        for (int i = 0; i < 6; i++) estimator.Add(start.AddSeconds(i), Charging(50, 30_000, 10_000), 100);
+
+        var earlier = start.AddHours(-1);
+        for (int i = 0; i < 4; i++)
+            Assert.Equal(MetricStatus.WarmingUp, estimator.Add(earlier.AddSeconds(i), Charging(50, 30_000, 30_000), 100).Status);
+        var estimate = estimator.Add(earlier.AddSeconds(4), Charging(50, 30_000, 30_000), 100);
+        Assert.Equal(TimeSpan.FromHours(1), estimate.Remaining);
+    }
+
+    [Fact]
     public void fifth_valid_sample_estimates_time_to_target_from_current_capacity()
     {
         var estimator = new BatteryChargeTimeEstimator();

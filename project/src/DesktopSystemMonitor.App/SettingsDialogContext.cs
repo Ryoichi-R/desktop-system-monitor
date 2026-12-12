@@ -14,6 +14,21 @@ internal sealed record SettingsDialogContext(
         ImmutableArray<int>.Empty,
         "現在の取得状態はまだ確認できません。");
 
+    internal sealed record DiskChoice(int? Number, string Label);
+
+    internal (IReadOnlyList<DiskChoice> Choices, DiskChoice Selected) GetDiskChoices(int? savedNumber)
+    {
+        var choices = new List<DiskChoice> { new(null, "自動（Windowsがあるディスク）") };
+        choices.AddRange(AvailableDiskNumbers.Select(number => new DiskChoice(number, $"Disk {number}")));
+        var selected = choices.FirstOrDefault(choice => choice.Number == savedNumber);
+        if (selected is null)
+        {
+            selected = new DiskChoice(savedNumber, $"Disk {savedNumber}（未接続または取得不可）");
+            choices.Add(selected);
+        }
+        return (choices, selected);
+    }
+
     internal static SettingsDialogContext Create(
         OptionalTelemetryCapabilities capabilities,
         AppSettings settings,

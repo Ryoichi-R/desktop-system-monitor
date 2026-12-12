@@ -22,6 +22,7 @@ public sealed class BatteryChargeTimeEstimator
     {
         ArgumentNullException.ThrowIfNull(snapshot);
 
+        if (takenAt < _lastTakenAt) Clear();
         bool stateChanged = _lastState is not null && _lastState != snapshot.PowerState;
         bool longGap = _lastTakenAt is not null && takenAt - _lastTakenAt > MaximumGap;
         bool targetChanged = _lastTargetPercent is not null && _lastTargetPercent != targetPercent;

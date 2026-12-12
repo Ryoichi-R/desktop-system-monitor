@@ -12,12 +12,13 @@ namespace DesktopSystemMonitor.App.Avalonia.Tests;
 internal sealed class MemorySettingsStore : IMacWidgetSettingsStore
 {
     internal MacWidgetSettings Settings = new();
-    internal bool FailLoad, FailSave;
+    internal bool FailLoad, FailSave, FailSerialization;
     internal int Saves;
     public MacWidgetSettings Load() => FailLoad ? throw new InvalidDataException("test") : Settings;
     public void Save(MacWidgetSettings settings)
     {
         if (FailSave) throw new IOException("test");
+        if (FailSerialization) throw new System.Text.Json.JsonException("test");
         Settings = settings;
         Saves++;
     }
@@ -25,6 +26,56 @@ internal sealed class MemorySettingsStore : IMacWidgetSettingsStore
 
 public sealed class MacWidgetSettingsTests
 {
+    [Theory]
+    [InlineData(double.NaN, 1)]
+    [InlineData(double.PositiveInfinity, 1)]
+    [InlineData(-1, 0.5)]
+    [InlineData(7, 5)]
+    public void Invalid_Measurements_And_Empty_Layout_Recover(double interval, double expected)
+    {
+        var settings = new MacWidgetSettings
+        {
+            NetworkUnitSystem = "unknown",
+            SamplingIntervalSeconds = interval,
+            ShowCpuMetrics = false,
+            ShowGpuMetrics = false,
+            ShowNetworkMetrics = false,
+            ShowMemoryMetrics = false,
+        }.Normalize();
+        Assert.Equal("DecimalBytes", settings.NetworkUnitSystem);
+        Assert.Equal(expected, settings.SamplingIntervalSeconds);
+        Assert.Equal(4, settings.RowCount);
+    }
+
+    [Theory]
+    [InlineData("decimalbits", "DecimalBits")]
+    [InlineData("FIXEDKILOBITSPERSECOND", "FixedKilobitsPerSecond")]
+    [InlineData("1", "DecimalBytes")]
+    public void Network_unit_names_are_case_insensitive(string saved, string expected)
+    {
+        Assert.Equal(expected, new MacWidgetSettings { NetworkUnitSystem = saved }.Normalize().NetworkUnitSystem);
+    }
+
+    [Fact]
+    public void Version_two_round_trips_and_new_settings_start_at_version_two()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "settings.json");
+            Assert.Equal(2, new MacWidgetSettings().Version);
+            File.WriteAllText(path, """{"Version":2,"SamplingIntervalSeconds":2.5,"ShowMemoryMetrics":false}""");
+            var store = new MacWidgetSettingsStore(path);
+            var loaded = store.Load();
+            Assert.Equal(2.5, loaded.SamplingIntervalSeconds);
+            Assert.False(loaded.ShowMemoryMetrics);
+            store.Save(loaded with { Scale = 1.25 });
+            Assert.Equal(1.25, store.Load().Scale);
+            Assert.Throws<InvalidDataException>(() => store.Save(loaded with { Version = 3 }));
+        }
+        finally { directory.Delete(true); }
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("{")]
@@ -35,7 +86,7 @@ public sealed class MacWidgetSettingsTests
         {
             string path = Path.Combine(directory.FullName, "settings.json");
             if (primary != null) File.WriteAllText(path, primary);
-            const string future = """{"Version":2,"NewUserSetting":"keep"}""";
+            const string future = """{"Version":3,"NewUserSetting":"keep"}""";
             File.WriteAllText(path + ".bak", future);
             var store = new MacWidgetSettingsStore(path);
             Assert.Equal(MacSettingsStatus.FutureVersion, store.Inspect().Status);
@@ -44,6 +95,148 @@ public sealed class MacWidgetSettingsTests
             Assert.Throws<IOException>(() => store.Save(new() { Scale = 0.9 }));
             Assert.Equal(future, File.ReadAllText(path + ".bak"));
             Assert.Equal(primary, File.Exists(path) ? File.ReadAllText(path) : null);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [AvaloniaFact]
+    public async Task External_Changes_Survive_Both_Disposal_And_A_Conflicting_Edit()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "settings.json");
+            const string original = """{"Version":2,"Scale":0.75}""";
+            const string external = """{"Version":2,"Scale":1.3,"UserValue":"new"}""";
+            foreach (bool edit in new[] { false, true })
+            {
+                File.WriteAllText(path, original);
+                await using (var window = new AvaloniaMainWindow())
+                {
+                    window.EnableSettings(new MacWidgetSettingsStore(path));
+                    Assert.Equal(0.75, window.WidgetScale);
+                    File.WriteAllText(path, external);
+                    if (edit)
+                    {
+                        window.SetWidgetScale(1.25);
+                        Assert.Contains("再起動", window.SettingsMessage);
+                    }
+                }
+                Assert.Equal(external, File.ReadAllText(path));
+                Assert.False(File.Exists(path + ".bak"));
+            }
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [AvaloniaFact]
+    public async Task Unedited_Current_Settings_Stay_Byte_Identical_But_Legacy_Settings_Migrate()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "settings.json");
+            const string current = """{"Version":2,"Scale":0.75}""";
+            File.WriteAllText(path, current);
+            await using (var window = new AvaloniaMainWindow())
+                window.EnableSettings(new MacWidgetSettingsStore(path));
+            Assert.Equal(current, File.ReadAllText(path));
+            Assert.False(File.Exists(path + ".bak"));
+
+            const string legacy = """{"Version":1,"Scale":0.75}""";
+            File.WriteAllText(path, legacy);
+            await using (var window = new AvaloniaMainWindow())
+                window.EnableSettings(new MacWidgetSettingsStore(path));
+            Assert.Contains("\"Version\":2", File.ReadAllText(path));
+            Assert.Equal(legacy, File.ReadAllText(path + ".bak"));
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(65535)]
+    [InlineData(65536)]
+    [InlineData(65537)]
+    public void future_backups_near_the_size_limit_are_preserved(int length)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "settings.json");
+            var store = new MacWidgetSettingsStore(path);
+            store.Save(new() { Scale = 0.75 });
+            const string prefix = "{\"Version\":3,\"Data\":\"";
+            string future = prefix + new string('a', length - prefix.Length - 2) + "\"}";
+            File.WriteAllText(path + ".bak", future);
+            Assert.Equal(length, new FileInfo(path + ".bak").Length);
+            store.Save(store.Load() with { Scale = 1.25 });
+            store.Save(store.Load() with { Scale = 0.9 });
+            Assert.Equal(0.9, store.Load().Scale);
+            Assert.Equal(future, File.ReadAllText(path + ".bak"));
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public void duplicate_version_cannot_hide_a_future_version_in_either_file()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "settings.json");
+            var store = new MacWidgetSettingsStore(path);
+            const string future = """{"Version":3,"UserValue":true,"Version":2}""";
+            File.WriteAllText(path, future);
+            Assert.Equal(MacSettingsStatus.FutureVersion, store.Inspect().Status);
+            File.Move(path, path + ".bak");
+            File.WriteAllText(path, """{"Version":2}""");
+            store.Save(store.Load() with { Scale = 1.25 });
+            Assert.Equal(future, File.ReadAllText(path + ".bak"));
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public void utf8_extension_data_can_be_saved_without_expanding_beyond_the_size_limit()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "settings.json");
+            var store = new MacWidgetSettingsStore(path);
+            string extra = new('日', 12000);
+            string original = "{\"Version\":2,\"Scale\":0.8,\"Extra\":\"" + extra + "\"}";
+            File.WriteAllText(path, original);
+            store.Save(store.Load() with { Scale = 1.1 });
+            var saved = store.Load();
+            Assert.Equal(1.1, saved.Scale);
+            Assert.Equal(extra, saved.AdditionalSettings!["Extra"].GetString());
+            Assert.True(new FileInfo(path).Length <= 65536);
+            Assert.Equal(original, File.ReadAllText(path + ".bak"));
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [AvaloniaFact]
+    public async Task Oversized_Normalized_Settings_Are_Reported_Before_Edits_And_Not_Replaced()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "settings.json");
+            var store = new MacWidgetSettingsStore(path);
+            string original = "{\"Version\":2,\"Extra\":\"" + new string('a', 65300) + "\"}";
+            File.WriteAllText(path, original);
+            Assert.True(new FileInfo(path).Length < 65536);
+            Assert.Equal(MacSettingsStatus.TooLarge, store.Inspect().Status);
+            await using (var window = new AvaloniaMainWindow())
+            {
+                window.EnableSettings(store);
+                Assert.Contains("64 KiB", window.SettingsMessage);
+                window.SetWidgetScale(1.25);
+            }
+            Assert.Equal(original, File.ReadAllText(path));
+            Assert.False(File.Exists(path + ".bak"));
         }
         finally { directory.Delete(true); }
     }
@@ -57,7 +250,7 @@ public sealed class MacWidgetSettingsTests
             string path = Path.Combine(directory.FullName, "settings.json");
             var store = new MacWidgetSettingsStore(path);
             store.Save(new() { Scale = 0.75 });
-            const string future = """{"Version":2,"NewUserSetting":"keep"}""";
+            const string future = """{"Version":3,"NewUserSetting":"keep"}""";
             File.WriteAllText(path + ".bak", future);
             store.Save(store.Load() with { Scale = 1.25 });
             Assert.Equal(1.25, store.Load().Scale);
@@ -190,9 +383,9 @@ public sealed class MacWidgetSettingsTests
             store.Save(new() { Scale = 0.1, DisplayMode = (WidgetDisplayMode)999 });
             Assert.Equal(new MacWidgetSettings(), store.Load());
             Assert.Equal(new[] { path, path + ".bak" }, Directory.GetFiles(directory).Order(StringComparer.Ordinal));
-            File.WriteAllText(path, "{\"Version\":2}");
+            File.WriteAllText(path, "{\"Version\":3}");
             Assert.Throws<InvalidDataException>(() => store.Load());
-            Assert.Equal("{\"Version\":2}", File.ReadAllText(path));
+            Assert.Equal("{\"Version\":3}", File.ReadAllText(path));
             File.WriteAllText(path, "null");
             Assert.Throws<InvalidDataException>(() => store.Load());
             File.WriteAllText(path, new string(' ', 65537));
@@ -214,8 +407,25 @@ public sealed class MacWidgetSettingsTests
         {
             File.WriteAllText(path, original);
             var store = new MacWidgetSettingsStore(path);
-            store.Save(store.Load() with { Scale = 1.5 });
+            var legacy = store.Load();
+            Assert.Equal(4, legacy.RowCount);
+            Assert.Equal(1, legacy.SamplingIntervalSeconds);
+            Assert.Equal("DecimalBytes", legacy.NetworkUnitSystem);
+            store.Save(legacy with
+            {
+                Scale = 1.5,
+                SamplingIntervalSeconds = 0.75,
+                NetworkUnitSystem = "DecimalBits",
+                ShowGpuMetrics = false,
+            });
+            var restored = store.Load();
+            Assert.Equal(0.75, restored.SamplingIntervalSeconds);
+            Assert.Equal("DecimalBits", restored.NetworkUnitSystem);
+            Assert.False(restored.ShowGpuMetrics);
             Assert.Contains("futureOption", File.ReadAllText(path));
+            // Version 1 builds see version 2 as a future file and leave it alone.
+            Assert.Equal(MacWidgetSettings.CurrentVersion, restored.Version);
+            Assert.Contains("\"Version\":2", File.ReadAllText(path));
             Assert.Equal(original, File.ReadAllText(backup));
 
             if (corrupt) File.WriteAllText(path, "broken settings");
@@ -395,5 +605,58 @@ public sealed class MacWidgetSettingsTests
             EnableCalls++;
         }
         public void Disable() => DisableCalls++;
+    }
+
+    [AvaloniaFact]
+    public async Task Invalid_Unicode_In_Unknown_Fields_Offers_Recovery_And_Does_Not_Block_Shutdown()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "settings.json");
+            const string corrupt = """{"unknown":{"values":["\uDEAD"]}}""";
+            const string backup = """{"Scale":1.3}""";
+            File.WriteAllText(path, corrupt);
+            File.WriteAllText(path + ".bak", backup);
+            var store = new MacWidgetSettingsStore(path);
+            await using (var window = new AvaloniaMainWindow())
+            {
+                window.EnableSettings(store);
+                Assert.True(window.CanRecoverSettings);
+                window.SetWidgetScale(1.25);
+            }
+            Assert.Equal(corrupt, File.ReadAllText(path));
+            Assert.Equal(backup, File.ReadAllText(path + ".bak"));
+            Assert.Equal(1.3, store.Recover(store.Inspect().Recovery!).Scale);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [AvaloniaFact]
+    public async Task Serialization_Failures_Are_Reported_And_Do_Not_Prevent_Disposal()
+    {
+        var store = new MemorySettingsStore { FailSerialization = true };
+        await using var window = new AvaloniaMainWindow();
+        window.EnableSettings(store);
+        window.SetWidgetScale(1.25);
+        Assert.Contains("保存できません", window.SettingsMessage);
+    }
+
+    [Theory]
+    [InlineData("""{"\uD800":1}""")]
+    [InlineData("""{"unknown":"\uDEAD"}""")]
+    public void Malformed_Unicode_Is_Protected_Without_A_Backup(string corrupt)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "settings.json");
+            File.WriteAllText(path, corrupt);
+            var store = new MacWidgetSettingsStore(path);
+            Assert.Equal(MacSettingsStatus.Corrupt, store.Inspect().Status);
+            Assert.Throws<IOException>(() => store.Save(new()));
+            Assert.Equal(corrupt, File.ReadAllText(path));
+        }
+        finally { directory.Delete(true); }
     }
 }

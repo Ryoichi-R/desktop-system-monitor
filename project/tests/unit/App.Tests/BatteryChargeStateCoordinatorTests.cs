@@ -12,6 +12,29 @@ namespace DesktopSystemMonitor.App.Tests;
 public sealed class BatteryChargeStateCoordinatorTests
 {
     [Fact]
+    public void manual_reset_forgets_the_old_stop_and_requires_an_independent_discharge()
+    {
+        var coordinator = new BatteryChargeStateCoordinator(new FakeSettingsStore(), (_, _) => { });
+        var current = new AppSettings { LearnedBatteryChargeTargetPercent = 60 };
+        void Apply(int seconds, BatteryPowerState state, double percent) =>
+            coordinator.ProcessSnapshot(
+                Snapshot(DateTimeOffset.UnixEpoch.AddSeconds(seconds), state, percent),
+                current, value => current = value, _ => { });
+
+        Apply(0, BatteryPowerState.AcConnected, 60);
+        current = current with { LearnedBatteryChargeTargetPercent = null };
+        coordinator.ResetLearning();
+        Apply(1, BatteryPowerState.Charging, 62);
+        Apply(2, BatteryPowerState.AcConnected, 80);
+        Assert.Null(current.BatteryChargeTargetCandidatePercent);
+        Apply(3, BatteryPowerState.Discharging, 80);
+        Apply(34, BatteryPowerState.Discharging, 76);
+        Apply(35, BatteryPowerState.Charging, 76);
+        Apply(36, BatteryPowerState.AcConnected, 80);
+        Assert.Equal(80, current.BatteryChargeTargetCandidatePercent);
+    }
+
+    [Fact]
     public void learning_edge_replaces_memory_then_persists_then_applies_same_settings()
     {
         var events = new List<string>();

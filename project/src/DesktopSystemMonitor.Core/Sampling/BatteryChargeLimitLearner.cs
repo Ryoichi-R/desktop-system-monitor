@@ -13,6 +13,7 @@ public sealed class BatteryChargeLimitLearner
     private static readonly TimeSpan MinimumContinuousDischarge = TimeSpan.FromSeconds(30);
     private BatteryPowerState? _lastPowerState;
     private DateTimeOffset? _dischargeStartedAt;
+    private double _dischargeStartPercent;
     private double _lowestDischargePercent = double.NaN;
     private double? _lastStopPercent;
     private bool _sessionChargingObserved;
@@ -55,10 +56,14 @@ public sealed class BatteryChargeLimitLearner
         if (invalidatedLearning)
         {
             settings = ClearLearning(settings);
+            // Discard the obsolete stop level, but require a new discharge
+            // before a higher stop can count as an independent observation.
+            ResetLearning();
             learningEdge = true;
         }
 
-        if (_firstObservation && snapshot.PowerState == BatteryPowerState.Discharging)
+        if (snapshot.PowerState == BatteryPowerState.Discharging && _lastStopPercent is null &&
+            _dischargeStartedAt is null && (_firstObservation || _requiresDischargeBeforeRearm))
         {
             int? reference = SelectSessionReference(settings, snapshot.Percent);
             if (reference is not null)
@@ -114,6 +119,12 @@ public sealed class BatteryChargeLimitLearner
         return new(normalized, changed, learningEdge);
     }
 
+    internal void ResetLearning()
+    {
+        ResetAll(requireDischarge: true);
+        _firstObservation = false;
+    }
+
     public void OnTransientReset()
     {
         ClearTransient(requireDischarge: true);
@@ -162,9 +173,10 @@ public sealed class BatteryChargeLimitLearner
             return;
         }
 
-        if (_lastPowerState != BatteryPowerState.Discharging || _dischargeStartedAt is null)
+        if (_lastPowerState != BatteryPowerState.Discharging || _dischargeStartedAt is null || takenAt < _dischargeStartedAt)
         {
             _dischargeStartedAt = takenAt;
+            _dischargeStartPercent = percent;
             _lowestDischargePercent = percent;
         }
         else
@@ -172,10 +184,11 @@ public sealed class BatteryChargeLimitLearner
             _lowestDischargePercent = Math.Min(_lowestDischargePercent, percent);
         }
 
+        // A transient reset can occur before the first observed charge stop.
+        double reference = _lastStopPercent ?? _dischargeStartPercent;
         if (_requiresDischargeBeforeRearm &&
-            _lastStopPercent is { } stopPercent &&
             takenAt - _dischargeStartedAt.Value >= MinimumContinuousDischarge &&
-            _lowestDischargePercent <= stopPercent - 2)
+            _lowestDischargePercent <= reference - 2)
         {
             _rearmReady = true;
         }

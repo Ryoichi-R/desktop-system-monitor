@@ -14,7 +14,7 @@ internal sealed class DiskMetricCollector(Func<DiskCounter[]> read)
     private long _previousTick;
     private DateTimeOffset _previousWall;
 
-    internal SensorHostMetrics Sample(SensorHostMetrics metrics, long now, DateTimeOffset wall)
+    internal SensorHostMetrics Sample(SensorHostMetrics metrics, long now, DateTimeOffset wall, double maximumGapSeconds = SampleGapPolicy.MinimumSeconds)
     {
         try
         {
@@ -22,9 +22,7 @@ internal sealed class DiskMetricCollector(Func<DiskCounter[]> read)
             if (counters.Length is 0 or > 64 || counters.Any(x => x.Identity == 0 || x.ReadBytes < 0 || x.WrittenBytes < 0)
                 || counters.Select(x => x.Identity).Distinct().Count() != counters.Length)
                 throw new InvalidDataException("Invalid disk counters.");
-            bool reset = _previous.Length != counters.Length || now <= _previousTick
-                || (_previousTick != 0 && Stopwatch.GetElapsedTime(_previousTick, now).TotalSeconds > 3)
-                || (wall - _previousWall).TotalSeconds is < 0 or > 3;
+            bool reset = _previous.Length != counters.Length || SampleGapPolicy.IsDiscontinuous(Stopwatch.GetElapsedTime(_previousTick, now).TotalSeconds, wall - _previousWall, maximumGapSeconds);
             for (int i = 0; !reset && i < counters.Length; i++)
                 reset = counters[i].Identity != _previous[i].Identity
                     || counters[i].ReadBytes < _previous[i].ReadBytes || counters[i].WrittenBytes < _previous[i].WrittenBytes;

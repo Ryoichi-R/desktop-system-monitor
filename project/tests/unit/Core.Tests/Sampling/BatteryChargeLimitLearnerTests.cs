@@ -7,6 +7,36 @@ namespace DesktopSystemMonitor.Core.Tests.Sampling;
 
 public sealed class BatteryChargeLimitLearnerTests
 {
+    [Theory]
+    [InlineData(BatteryPowerState.Charging)]
+    [InlineData(BatteryPowerState.AcConnected)]
+    public void raised_limit_rearms_after_an_independent_discharge_above_the_old_stop(BatteryPowerState invalidatingState)
+    {
+        var learner = new BatteryChargeLimitLearner();
+        var start = DateTimeOffset.UnixEpoch;
+        var settings = new AppSettings { LearnedBatteryChargeTargetPercent = 60 };
+        settings = Observe(learner, settings, start, BatteryPowerState.AcConnected, 60).Settings;
+        settings = Observe(learner, settings, start.AddSeconds(1), invalidatingState, 62).Settings;
+        settings = Observe(learner, settings, start.AddMinutes(1), BatteryPowerState.AcConnected, 80).Settings;
+        Assert.Null(settings.LearnedBatteryChargeTargetPercent);
+        Assert.Null(settings.BatteryChargeTargetCandidatePercent);
+
+        for (int cycle = 0; cycle < 2; cycle++)
+        {
+            var discharge = start.AddMinutes(2 + 3 * cycle);
+            settings = Rearm(learner, settings, discharge, 80, 76);
+            settings = Observe(learner, settings, discharge.AddMinutes(1), BatteryPowerState.Charging, 76).Settings;
+            settings = Observe(learner, settings, discharge.AddMinutes(2), BatteryPowerState.AcConnected, 80).Settings;
+            if (cycle == 0)
+            {
+                Assert.Equal(80, settings.BatteryChargeTargetCandidatePercent);
+                Assert.Null(settings.LearnedBatteryChargeTargetPercent);
+            }
+        }
+        Assert.Equal(80, settings.LearnedBatteryChargeTargetPercent);
+        Assert.Null(settings.BatteryChargeTargetCandidatePercent);
+    }
+
     [Fact]
     public void two_independent_stops_promote_the_smaller_observation()
     {
@@ -142,10 +172,13 @@ public sealed class BatteryChargeLimitLearnerTests
         Assert.Null(result.Settings.BatteryChargeTargetCandidatePercent);
     }
 
-    [Fact]
-    public void process_starting_during_discharge_can_rearm_a_saved_candidate()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void process_starting_during_discharge_can_rearm_a_saved_candidate(bool reset)
     {
         var learner = new BatteryChargeLimitLearner();
+        if (reset) learner.OnTransientReset();
         DateTimeOffset start = DateTimeOffset.UtcNow;
         AppSettings settings = new AppSettings { BatteryChargeTargetCandidatePercent = 80 }.Normalized();
         settings = Observe(learner, settings, start, BatteryPowerState.Discharging, 79).Settings;
@@ -305,6 +338,41 @@ public sealed class BatteryChargeLimitLearnerTests
         BatteryChargeLearningResult absent = learner.Observe(start.AddSeconds(1), BatterySnapshot.Absent(), unknown.Settings);
         Assert.Null(absent.Settings.LearnedBatteryChargeTargetPercent);
         Assert.Null(absent.Settings.BatteryChargeTargetCandidatePercent);
+    }
+
+    [Fact]
+    public void transient_reset_before_first_stop_allows_learning_after_independent_discharges()
+    {
+        var learner = new BatteryChargeLimitLearner();
+        var settings = new AppSettings().Normalized();
+        learner.OnTransientReset();
+        for (int cycle = 0; cycle < 2; cycle++)
+        {
+            var start = DateTimeOffset.UnixEpoch.AddMinutes(cycle * 2);
+            settings = Observe(learner, settings, start, BatteryPowerState.Discharging, 80).Settings;
+            settings = Observe(learner, settings, start.AddSeconds(31), BatteryPowerState.Discharging, 76).Settings;
+            settings = Observe(learner, settings, start.AddSeconds(35), BatteryPowerState.Charging, 76).Settings;
+            settings = Observe(learner, settings, start.AddSeconds(60), BatteryPowerState.AcConnected, 80).Settings;
+            if (cycle == 0) Assert.Equal(80, settings.BatteryChargeTargetCandidatePercent);
+        }
+        Assert.Equal(80, settings.LearnedBatteryChargeTargetPercent);
+        Assert.Null(settings.BatteryChargeTargetCandidatePercent);
+    }
+
+    [Theory]
+    [InlineData(29, 76)]
+    [InlineData(31, 79)]
+    public void transient_reset_without_a_stop_still_requires_sustained_discharge(int seconds, double low)
+    {
+        var learner = new BatteryChargeLimitLearner();
+        learner.OnTransientReset();
+        var start = DateTimeOffset.UnixEpoch;
+        var settings = new AppSettings().Normalized();
+        settings = Observe(learner, settings, start, BatteryPowerState.Discharging, 80).Settings;
+        settings = Observe(learner, settings, start.AddSeconds(seconds), BatteryPowerState.Discharging, low).Settings;
+        settings = Observe(learner, settings, start.AddSeconds(35), BatteryPowerState.Charging, low).Settings;
+        settings = Observe(learner, settings, start.AddSeconds(60), BatteryPowerState.AcConnected, 80).Settings;
+        Assert.Null(settings.BatteryChargeTargetCandidatePercent);
     }
 
     private static AppSettings Rearm(

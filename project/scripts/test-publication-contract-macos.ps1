@@ -113,6 +113,12 @@ $loginAgent = Get-PlistRawValue -PlistPath $plist -Key 'LSUIElement'
 if ($loginAgent -notin @('true', '1')) {
     throw "LSUIElement must be true: $loginAgent"
 }
+# The widget is often covered by other windows; App Nap would stretch its
+# sampling timer past the allowed gap and restart every rate.
+$appNapDisabled = Get-PlistRawValue -PlistPath $plist -Key 'LSAppNapIsDisabled'
+if ($appNapDisabled -notin @('true', '1')) {
+    throw "LSAppNapIsDisabled must be true: $appNapDisabled"
+}
 
 $resources = Join-Path $contents 'Resources'
 $bundledLicense = Join-Path $resources 'LICENSE'

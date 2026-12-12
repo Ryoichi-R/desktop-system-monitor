@@ -5,7 +5,9 @@ namespace DesktopSystemMonitor.App;
 internal sealed class CpuPeakHistory
 {
     private RecentPeakTracker _tracker = new();
-    private DateTimeOffset? _last;
+    private DateTimeOffset? _lastUpdate;
+    private DateTimeOffset? _lastValid;
+    private long? _lastSampleTicks;
     internal int Seconds { get; private set; } = 60;
     internal string Text { get; private set; } = "60s max --";
     internal void SetWindow(int seconds)
@@ -14,16 +16,36 @@ internal sealed class CpuPeakHistory
         if (Seconds == seconds) return;
         Seconds = seconds;
         _tracker = new(TimeSpan.FromSeconds(seconds));
-        _last = null;
+        _lastUpdate = _lastValid = null;
+        _lastSampleTicks = null;
         Text = $"{Seconds}s max --";
     }
-    internal void Update(SensorHostMetricValue metric, DateTimeOffset now)
+    internal void Update(SensorHostMetricValue metric, DateTimeOffset now, double maximumGapSeconds = SampleGapPolicy.MinimumSeconds)
     {
-        if (_last is { } last && (now < last || now - last > TimeSpan.FromSeconds(3))) _tracker.Clear();
-        _last = now;
-        if (metric.Status != SensorHostMetricStatus.Ok || metric.Value is not double value || !double.IsFinite(value) || value is < 0 or > 100)
-        { _tracker.Clear(); Text = $"{Seconds}s max --"; return; }
-        _tracker.Add(now, value);
-        Text = $"{Seconds}s max {_tracker.Peak:0}%";
+        if (now < _lastUpdate || now - _lastValid > TimeSpan.FromSeconds(maximumGapSeconds))
+        {
+            _tracker.Clear();
+            _lastValid = null;
+            _lastSampleTicks = null;
+        }
+        _lastUpdate = now;
+        if (metric.Status == SensorHostMetricStatus.Ok && metric.Value is double value && value is >= 0 and <= 100)
+        {
+            // A cached response can update the display, but not the peak's age.
+            if (_lastSampleTicks != metric.SampledAtMonotonicTicks)
+            {
+                _tracker.Add(now, value);
+                _lastValid = now;
+                _lastSampleTicks = metric.SampledAtMonotonicTicks;
+            }
+        }
+        else if (metric.Status != SensorHostMetricStatus.WarmingUp)
+        {
+            _tracker.Clear();
+            _lastValid = null;
+            _lastSampleTicks = null;
+        }
+        double peak = _tracker.GetPeak(now);
+        Text = double.IsFinite(peak) ? $"{Seconds}s max {peak:0}%" : $"{Seconds}s max --";
     }
 }

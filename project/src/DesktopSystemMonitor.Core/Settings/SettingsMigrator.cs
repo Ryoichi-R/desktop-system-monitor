@@ -61,19 +61,34 @@ public static class SettingsMigrator
         return obj;
     }
 
-    // Check every root declaration before duplicate rejection or deserialization.
-    internal static void CheckVersionDeclarations(ReadOnlySpan<byte> json)
+    // Decode even unknown fields before preserving them. System.Text.Json can
+    // accept invalid Unicode escapes until the string is read or written back.
+    internal static void ValidateJson(ReadOnlySpan<byte> json, bool checkSchemaVersion)
     {
         var reader = new Utf8JsonReader(json);
+        InvalidOperationException? invalidString = null;
+        bool versionValue = false;
         while (reader.Read())
         {
-            if (reader.CurrentDepth != 1 || reader.TokenType != JsonTokenType.PropertyName
-                || !string.Equals(reader.GetString(), nameof(AppSettings.SchemaVersion), StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (reader.Read() && reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int version)
+            if (versionValue && reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int version)
                 && version > AppSettings.CurrentSchemaVersion)
                 throw new UnsupportedSettingsVersionException(version, AppSettings.CurrentSchemaVersion);
+            versionValue = false;
+            if (reader.TokenType is not (JsonTokenType.PropertyName or JsonTokenType.String)) continue;
+
+            try
+            {
+                string? text = reader.GetString();
+                versionValue = checkSchemaVersion && reader.CurrentDepth == 1 && reader.TokenType == JsonTokenType.PropertyName
+                    && string.Equals(text, nameof(AppSettings.SchemaVersion), StringComparison.OrdinalIgnoreCase);
+            }
+            catch (InvalidOperationException ex)
+            {
+                // A later declaration of a future schema must still take priority.
+                invalidString ??= ex;
+            }
         }
+        if (invalidString is not null) throw new JsonException("Invalid Unicode in settings.", invalidString);
     }
 
     private static int MigrateFromV0(JsonObject obj)

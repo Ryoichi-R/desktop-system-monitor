@@ -18,6 +18,135 @@ public class SettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void locked_primary_requires_a_fresh_load_before_saving_a_fallback()
+    {
+        const string future = """{"SchemaVersion":6,"future":true}""";
+        const string backup = """{"SchemaVersion":5,"UiScalePercent":75}""";
+        File.WriteAllText(_path, future);
+        File.WriteAllText(_path + ".bak", backup);
+        var store = new FileSystemSettingsStore(_path);
+        AppSettings fallback;
+        using (File.Open(_path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            fallback = store.Load();
+        }
+
+        Assert.Equal(75, fallback.UiScalePercent);
+        Assert.True(store.NeedsReload);
+        Assert.Throws<IOException>(() => store.Save(fallback with { UiScalePercent = 115 }));
+        Assert.Equal(future, File.ReadAllText(_path));
+        Assert.Equal(backup, File.ReadAllText(_path + ".bak"));
+        store.Load();
+        Assert.True(store.IsReadOnly);
+        Assert.Throws<InvalidOperationException>(() => store.Save(fallback));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void save_detects_external_creation_or_replacement_and_recovers_on_reload(bool existed)
+    {
+        if (existed) File.WriteAllText(_path, """{"SchemaVersion":5}""");
+        var store = new FileSystemSettingsStore(_path);
+        var loaded = store.Load();
+        const string external = """{"SchemaVersion":5,"UiScalePercent":125,"Extra":42}""";
+        File.WriteAllText(_path, external);
+        Assert.Throws<IOException>(() => store.Save(loaded));
+        Assert.Equal(external, File.ReadAllText(_path));
+        Assert.False(File.Exists(_path + ".bak"));
+        Assert.True(store.NeedsReload);
+
+        var fresh = store.Load();
+        Assert.False(store.NeedsReload);
+        Assert.Equal(125, fresh.UiScalePercent);
+        store.Save(fresh with { UiScalePercent = 110 });
+        Assert.Equal(110, store.Load().UiScalePercent);
+        Assert.Equal(42, JsonNode.Parse(File.ReadAllText(_path))!["Extra"]!.GetValue<int>());
+        Assert.Equal(external, File.ReadAllText(_path + ".bak"));
+    }
+
+    [Fact]
+    public void a_change_during_flush_preserves_both_files_and_cleans_the_temporary_file()
+    {
+        const string future = """{"SchemaVersion":6,"source":"main"}""";
+        const string backup = """{"SchemaVersion":6,"source":"backup"}""";
+        File.WriteAllText(_path, """{"SchemaVersion":5}""");
+        var store = new FileSystemSettingsStore(_path, stream =>
+        {
+            stream.Flush(flushToDisk: true);
+            File.WriteAllText(_path, future);
+            File.WriteAllText(_path + ".bak", backup);
+        });
+        var loaded = store.Load();
+        Assert.Throws<IOException>(() => store.Save(loaded with { UiScalePercent = 115 }));
+        Assert.Equal(future, File.ReadAllText(_path));
+        Assert.Equal(backup, File.ReadAllText(_path + ".bak"));
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp"));
+    }
+
+    [Fact]
+    public void nonfinite_placement_values_cannot_block_unrelated_settings_changes()
+    {
+        File.WriteAllText(_path, """{"SchemaVersion":5,"SavedRightEdgeDip":1e999,"SavedTopEdgeDip":-1e999,"SavedMonitorDpi":1e999}""");
+        var store = new FileSystemSettingsStore(_path);
+        var loaded = store.Load();
+        Assert.Null(loaded.SavedRightEdgeDip);
+        Assert.Null(loaded.SavedTopEdgeDip);
+        Assert.Null(loaded.SavedMonitorDpi);
+
+        store.Save(loaded with { UiScalePercent = 125 });
+        Assert.Equal(125, store.Load().UiScalePercent);
+        store.Save(loaded with { SavedRightEdgeDip = -250, SavedTopEdgeDip = -5, SavedMonitorDpi = 0 });
+        var moved = store.Load();
+        Assert.Equal(-250, moved.SavedRightEdgeDip);
+        Assert.Equal(-5, moved.SavedTopEdgeDip);
+        Assert.Null(moved.SavedMonitorDpi);
+    }
+
+    [Fact]
+    public void valid_primary_saves_preserve_a_newer_backup_even_if_added_after_load()
+    {
+        var store = new FileSystemSettingsStore(_path);
+        store.Save(new AppSettings { UiScalePercent = 120 });
+        var settings = store.Load();
+        string backup = _path + ".bak";
+        File.WriteAllText(backup, """{"schemaVersion":999,"SchemaVersion":5,"unknown":"keep"}""", System.Text.Encoding.UTF8);
+        byte[] original = File.ReadAllBytes(backup);
+
+        store.Save(settings with { UiScalePercent = 90 });
+        store.Save(settings with { UiScalePercent = 105 });
+
+        Assert.Equal(105, store.Load().UiScalePercent);
+        Assert.Equal(original, File.ReadAllBytes(backup));
+    }
+
+    [Theory]
+    [InlineData("""{"\uD800":1}""")]
+    [InlineData("""{"unknown":"\uDEAD"}""")]
+    [InlineData("""{"unknown":[{"\uDEAD":"value"}]}""")]
+    public void malformed_unicode_falls_back_to_a_valid_backup(string corrupt)
+    {
+        File.WriteAllText(_path, corrupt);
+        const string backup = """{"UiScalePercent":130}""";
+        File.WriteAllText(_path + ".bak", backup);
+        var store = new FileSystemSettingsStore(_path);
+        var settings = store.Load();
+        Assert.Equal(130, settings.UiScalePercent);
+        store.Save(settings);
+        Assert.Equal(backup, File.ReadAllText(_path + ".bak"));
+    }
+
+    [Fact]
+    public void future_version_after_invalid_unicode_is_still_protected()
+    {
+        File.WriteAllText(_path, """{"\uD800":1,"SchemaVersion":999}""");
+        var store = new FileSystemSettingsStore(_path);
+        var settings = store.Load();
+        Assert.True(store.IsReadOnly);
+        Assert.Throws<InvalidOperationException>(() => store.Save(settings));
+    }
+
+    [Fact]
     public void backup_without_primary_restores_settings_and_preserves_unknown_fields()
     {
         File.WriteAllText(_path + ".bak", """{"UiScalePercent":145,"CustomField":"keep"}""");

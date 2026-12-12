@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using DesktopSystemMonitor.Core.Formatting;
@@ -46,6 +47,10 @@ public sealed class MetricViewModel : INotifyPropertyChanged
     private readonly RecentPeakTracker _memoryPeak = new();
     private readonly RecentPeakTracker _gpuPeak = new();
     private readonly RecentPeakTracker _diskPeak = new();
+    private ulong? _pinnedPeakGpu;
+    private ImmutableArray<ulong> _peakNetworkAdapters = [];
+    private int? _requestedPeakDiskNumber;
+    private int? _peakDiskNumber;
     private RecentPeakTracker _networkRxPeak = new();
     private RecentPeakTracker _networkTxPeak = new();
     private int _networkPeakWindowSeconds = 60;
@@ -172,7 +177,7 @@ public sealed class MetricViewModel : INotifyPropertyChanged
         GpuTemperature = FormatGpuTemperature(snapshot.Gpu, snapshot.Temperature);
         ApplyDisk(snapshot.Disk, networkUnits);
         ApplyBattery(snapshot, settings);
-        ApplyPeaks(snapshot, networkUnits, settings.ShowRecentPeaks, settings.EffectiveShowNetworkPeaks);
+        ApplyPeaks(snapshot, networkUnits, settings);
     }
 
     public void ResetTransientState()
@@ -200,6 +205,34 @@ public sealed class MetricViewModel : INotifyPropertyChanged
         _showGpuMetrics = showGpu;
     }
 
+    internal void ApplyPeakSelection(AppSettings settings)
+    {
+        ulong? gpu = settings.GetPinnedGpuLuid();
+        if (_pinnedPeakGpu != gpu)
+        {
+            _pinnedPeakGpu = gpu;
+            _gpuPeak.Clear();
+            GpuPeakOffset = 0;
+        }
+
+        var adapters = settings.SelectedNetworkAdapterLuids;
+        if (adapters.IsDefault) adapters = [];
+        if (_peakNetworkAdapters != adapters)
+        {
+            if (!_peakNetworkAdapters.ToHashSet().SetEquals(adapters)) ResetNetworkPeakState();
+            _peakNetworkAdapters = adapters;
+        }
+
+        // Selection mode can change even when auto-detection returns no disk.
+        if (_requestedPeakDiskNumber != settings.SelectedPhysicalDiskNumber)
+        {
+            _requestedPeakDiskNumber = settings.SelectedPhysicalDiskNumber;
+            _peakDiskNumber = null;
+            _diskPeak.Clear();
+            DiskPeakOffset = 0;
+        }
+    }
+
     public void ApplyNetworkPeakWindow(int seconds)
     {
         int normalized = Math.Clamp(seconds, 10, 60);
@@ -223,6 +256,7 @@ public sealed class MetricViewModel : INotifyPropertyChanged
         {
             tracker.Clear();
         }
+        _peakDiskNumber = null;
         CpuPeakOffset = MemoryPeakOffset = GpuPeakOffset = DiskPeakOffset = 0;
     }
 
@@ -332,8 +366,7 @@ public sealed class MetricViewModel : INotifyPropertyChanged
     private void ApplyPeaks(
         MetricSnapshot snapshot,
         RateUnitSystem units,
-        bool showMetricPeaks,
-        bool showNetworkPeaks)
+        AppSettings settings)
     {
         if (_lastPeakSampleAt is { } lastPeakSampleAt && snapshot.TakenAt < lastPeakSampleAt)
         {
@@ -343,12 +376,21 @@ public sealed class MetricViewModel : INotifyPropertyChanged
             ResetPeakState();
         }
         _lastPeakSampleAt = snapshot.TakenAt;
+        ApplyPeakSelection(settings);
 
-        if (showMetricPeaks)
+        if (settings.ShowRecentPeaks)
         {
             if (snapshot.Cpu.UtilizationStatus == MetricStatus.Ok) _cpuPeak.Add(snapshot.TakenAt, snapshot.Cpu.UtilizationPercent);
             if (snapshot.Memory.Status == MetricStatus.Ok) _memoryPeak.Add(snapshot.TakenAt, snapshot.Memory.UtilizationPercent);
             if (snapshot.Gpu.DisplayAdapter?.UtilizationStatus == MetricStatus.Ok) _gpuPeak.Add(snapshot.TakenAt, snapshot.Gpu.DisplayAdapter.UtilizationPercent);
+            // A missing sample has no number. Keep the same disk's peak unless
+            // the user picked another disk or automatic selection resolved to one.
+            int? diskNumber = snapshot.Disk.SelectedDiskNumber ?? settings.SelectedPhysicalDiskNumber;
+            if (diskNumber.HasValue && diskNumber != _peakDiskNumber)
+            {
+                _diskPeak.Clear();
+                _peakDiskNumber = diskNumber;
+            }
             if (snapshot.Disk.Status == MetricStatus.Ok) _diskPeak.Add(snapshot.TakenAt, snapshot.Disk.ActivePercent);
             CpuPeakOffset = Offset(_cpuPeak.GetPeak(snapshot.TakenAt));
             MemoryPeakOffset = Offset(_memoryPeak.GetPeak(snapshot.TakenAt));
@@ -360,7 +402,7 @@ public sealed class MetricViewModel : INotifyPropertyChanged
             ResetMetricPeakState();
         }
 
-        if (showNetworkPeaks)
+        if (settings.EffectiveShowNetworkPeaks)
         {
             if (snapshot.Network.AggregateStatus == MetricStatus.Ok)
             {

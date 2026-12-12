@@ -54,7 +54,6 @@ public sealed class AvaloniaMainWindowMenuTests
         window.StartLiveMonitoring(session);
         window.ShowProcessDetails();
         var process = Field<ProcessDetailsWindow>(window, "_processDetails")!;
-        await window.RefreshLiveAsync();
         Assert.Equal((true, true), session.LastProcessRequest);
         await window.RefreshLiveAsync();
         Assert.Equal((true, false), session.LastProcessRequest);
@@ -63,7 +62,6 @@ public sealed class AvaloniaMainWindowMenuTests
         Assert.Equal((false, false), session.LastProcessRequest);
         window.ShowProcessDetails();
         Assert.Equal(WindowState.Normal, process.WindowState);
-        await window.RefreshLiveAsync();
         Assert.Equal((true, true), session.LastProcessRequest);
         process.Close();
     }
@@ -271,7 +269,7 @@ public sealed class AvaloniaMainWindowMenuTests
         public ValueTask ReconnectAsync() => ValueTask.CompletedTask;
         internal int Calls;
         internal (bool Include, bool Reset) LastProcessRequest;
-        public ValueTask<SensorHostMetrics> SampleAsync(CancellationToken cancellationToken, bool includeHighLoadProcesses = false, bool resetHighLoadProcesses = false)
+        public ValueTask<SensorHostMetrics> SampleAsync(CancellationToken cancellationToken, bool includeHighLoadProcesses = false, bool resetHighLoadProcesses = false, double maximumGapSeconds = SampleGapPolicy.MinimumSeconds)
         {
             LastProcessRequest = (includeHighLoadProcesses, resetHighLoadProcesses);
             Interlocked.Increment(ref Calls);

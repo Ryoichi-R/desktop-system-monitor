@@ -79,6 +79,8 @@ internal sealed class BatteryChargeStateCoordinator
 
     internal void OnTransientReset() => _learner.OnTransientReset();
 
+    internal void ResetLearning() => _learner.ResetLearning();
+
     private (bool Attempted, bool Persisted) TryPersist(
         AppSettings settings,
         string readOnlyCategory,

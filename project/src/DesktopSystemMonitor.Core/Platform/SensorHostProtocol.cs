@@ -11,7 +11,7 @@ namespace DesktopSystemMonitor.Core.Platform;
 /// </summary>
 public static class SensorHostProtocol
 {
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
     public const int MaxPayloadBytes = 64 * 1024;
     public const int MaxNetworkInterfaces = 64;
     public const int MaxProcesses = 32;
@@ -101,6 +101,13 @@ public static class SensorHostProtocol
         if (message.Kind is not ("sample" or "response"))
         {
             throw new InvalidDataException("SensorHost message kind is not supported.");
+        }
+        if (message.Kind == "sample"
+            ? message.MaximumGapSeconds is not double gap || !double.IsFinite(gap)
+                || gap is < SampleGapPolicy.MinimumSeconds or > SampleGapPolicy.MaximumSeconds
+            : message.MaximumGapSeconds.HasValue)
+        {
+            throw new InvalidDataException("SensorHost sampling gap is invalid.");
         }
         if ((message.Kind == "response" && message.IncludeHighLoadProcesses) ||
             (message.ResetHighLoadProcesses && !message.IncludeHighLoadProcesses))
@@ -408,6 +415,8 @@ public sealed record SensorHostMessage
     public required long GeneratedAtMonotonicTicks { get; init; }
     public required SensorHostMetrics Metrics { get; init; }
     public string? ErrorCode { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? MaximumGapSeconds { get; init; }
     public bool IncludeHighLoadProcesses { get; init; }
     public bool ResetHighLoadProcesses { get; init; }
 }

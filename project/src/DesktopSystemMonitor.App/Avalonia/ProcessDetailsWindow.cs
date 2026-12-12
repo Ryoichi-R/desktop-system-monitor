@@ -44,7 +44,7 @@ internal sealed class ProcessDetailsWindow : Window
         Rows.Children.Clear();
         Status.Text = group.Status switch
         {
-            SensorHostMetricStatus.Ok => group.Values.Length == 0 ? "比較できるプロセスがありません" : "1秒周期で更新中。終了直後・権限不足のプロセスは表示されません。",
+            SensorHostMetricStatus.Ok => group.Values.Length == 0 ? "比較できるプロセスがありません" : "設定した間隔で更新中。終了直後・権限不足のプロセスは表示されません。",
             SensorHostMetricStatus.WarmingUp => "計測準備中",
             _ => "取得できません（N/A）",
         };

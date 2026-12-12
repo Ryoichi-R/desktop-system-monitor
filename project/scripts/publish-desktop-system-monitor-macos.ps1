@@ -68,6 +68,7 @@ $plist = @"
 <key>CFBundleShortVersionString</key><string>$productVersion</string>
 <key>CFBundleVersion</key><string>$productVersion</string>
 <key>LSUIElement</key><true/>
+<key>LSAppNapIsDisabled</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 "@

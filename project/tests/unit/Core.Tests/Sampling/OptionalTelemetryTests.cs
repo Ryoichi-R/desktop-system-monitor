@@ -19,6 +19,20 @@ public sealed class OptionalTelemetryTests
     }
 
     [Fact]
+    public void clock_rollback_starts_a_fresh_estimate()
+    {
+        var estimator = new BatteryRuntimeEstimator();
+        var start = DateTimeOffset.UnixEpoch;
+        for (int i = 0; i < 6; i++) estimator.Add(start.AddSeconds(i), Discharging(-8_000));
+
+        var earlier = start.AddHours(-1);
+        for (int i = 0; i < 4; i++)
+            Assert.Equal(MetricStatus.WarmingUp, estimator.Add(earlier.AddSeconds(i), Discharging(-32_000)).Status);
+        var estimate = estimator.Add(earlier.AddSeconds(4), Discharging(-32_000));
+        Assert.Equal(TimeSpan.FromHours(1), estimate.Remaining);
+    }
+
+    [Fact]
     public void battery_estimator_uses_median_after_five_samples()
     {
         var estimator = new BatteryRuntimeEstimator();

@@ -1,5 +1,4 @@
 using DesktopSystemMonitor.Core.Metrics;
-using DesktopSystemMonitor.Core.Utility;
 using DesktopSystemMonitor.Windows.Gpu;
 using DesktopSystemMonitor.Windows.Pdh;
 using Xunit;
@@ -14,7 +13,7 @@ public sealed class GpuMetricSourceBaselineTests
     [Fact]
     public async Task new_engine_instance_does_not_put_the_whole_gpu_back_into_warmup()
     {
-        var clock = new FakeClock(Start);
+        var clock = new ManualMetricClock { UtcNow = Start };
         var query = new FakeQuery();
         var engines = new List<ExpandedCounter> { Engine(pid: 1, engine: 0, type: "3D") };
         query.Values[engines[0].EnglishPath] = 40;
@@ -26,7 +25,8 @@ public sealed class GpuMetricSourceBaselineTests
         ExpandedCounter copy = Engine(pid: 2, engine: 1, type: "Copy");
         engines.Add(copy);
         query.Values[copy.EnglishPath] = 70;
-        clock.UtcNow = Start.AddSeconds(5);
+        clock.UtcNow = Start.AddHours(-1);
+        clock.Elapsed = TimeSpan.FromSeconds(5);
 
         GpuSnapshot afterAdd = await source.SampleAsync(default);
         Assert.Equal(MetricStatus.Ok, afterAdd.OverallStatus);
@@ -40,7 +40,7 @@ public sealed class GpuMetricSourceBaselineTests
     [Fact]
     public async Task replacing_every_counter_still_warms_up_once()
     {
-        var clock = new FakeClock(Start);
+        var clock = new ManualMetricClock { UtcNow = Start };
         var query = new FakeQuery();
         var engines = new List<ExpandedCounter> { Engine(pid: 1, engine: 0, type: "3D") };
         query.Values[engines[0].EnglishPath] = 40;
@@ -52,13 +52,14 @@ public sealed class GpuMetricSourceBaselineTests
         engines.Clear();
         engines.Add(replacement);
         query.Values[replacement.EnglishPath] = 60;
-        clock.UtcNow = Start.AddSeconds(5);
+        clock.UtcNow = Start.AddHours(-1);
+        clock.Elapsed = TimeSpan.FromSeconds(5);
 
         Assert.Equal(MetricStatus.WarmingUp, (await source.SampleAsync(default)).OverallStatus);
         Assert.Equal(60, Utilization(await source.SampleAsync(default)));
     }
 
-    private static GpuMetricSource Create(FakeClock clock, FakeQuery query, Func<IReadOnlyList<ExpandedCounter>> engines) => new(
+    private static GpuMetricSource Create(ManualMetricClock clock, FakeQuery query, Func<IReadOnlyList<ExpandedCounter>> engines) => new(
         TimeSpan.FromSeconds(5),
         [new DxgiAdapterInfo(1, "Test GPU", 1L << 30, 0, 0, false)],
         clock,
@@ -124,12 +125,5 @@ public sealed class GpuMetricSourceBaselineTests
         public void Dispose()
         {
         }
-    }
-
-    private sealed class FakeClock(DateTimeOffset utcNow) : IClock
-    {
-        public DateTimeOffset UtcNow { get; set; } = utcNow;
-        public long GetTimestampTicks() => 0;
-        public double TicksToSeconds(long deltaTicks) => 0;
     }
 }

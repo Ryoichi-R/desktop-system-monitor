@@ -17,7 +17,7 @@ public interface IMacSensorSession : IAsyncDisposable
 {
     MacSensorConnectionStatus Status { get; }
     ValueTask<SensorHostMetrics> SampleAsync(CancellationToken cancellationToken, bool includeHighLoadProcesses = false,
-        bool resetHighLoadProcesses = false);
+        bool resetHighLoadProcesses = false, double maximumGapSeconds = SampleGapPolicy.MinimumSeconds);
     ValueTask ReconnectAsync();
     void StopPolling();
 }
@@ -52,7 +52,7 @@ public sealed class MacSensorSession : IMacSensorSession
     }
 
     public async ValueTask<SensorHostMetrics> SampleAsync(CancellationToken cancellationToken, bool includeHighLoadProcesses = false,
-        bool resetHighLoadProcesses = false)
+        bool resetHighLoadProcesses = false, double maximumGapSeconds = SampleGapPolicy.MinimumSeconds)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         await _gate.WaitAsync(linked.Token).ConfigureAwait(false);
@@ -77,6 +77,7 @@ public sealed class MacSensorSession : IMacSensorSession
                 var request = SensorHostProtocol.Unavailable(sequence, _generation, "sample-request") with
                 {
                     Kind = "sample",
+                    MaximumGapSeconds = maximumGapSeconds,
                     Status = "ok",
                     ErrorCode = null,
                     IncludeHighLoadProcesses = includeHighLoadProcesses,

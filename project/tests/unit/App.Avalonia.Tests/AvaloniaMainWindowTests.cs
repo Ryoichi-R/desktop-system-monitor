@@ -10,6 +10,7 @@ using Avalonia.Threading;
 using System.Reflection;
 
 using DesktopSystemMonitor.App;
+using DesktopSystemMonitor.Core.Formatting;
 using DesktopSystemMonitor.Core.Metrics;
 using DesktopSystemMonitor.Core.Platform;
 using DesktopSystemMonitor.Core.Settings;
@@ -163,7 +164,6 @@ public sealed class AvaloniaMainWindowTests
         Assert.Equal((false, false), session.LastProcessRequest);
         window.ShowProcessDetails();
         window.Show();
-        await window.RefreshLiveAsync();
         Assert.Equal((true, true), session.LastProcessRequest);
         await window.RefreshLiveAsync();
         Assert.Equal((true, false), session.LastProcessRequest);
@@ -283,6 +283,38 @@ public sealed class AvaloniaMainWindowTests
         Assert.Equal("N/A", window.FindControl<TextBlock>("GpuText")!.Text);
     }
 
+    [AvaloniaFact]
+    public async Task Unit_Change_Renders_Current_And_Retained_Peaks_Without_Sampling()
+    {
+        var session = new FakeSession();
+        await using var window = new AvaloniaMainWindow();
+        window.StartLiveMonitoring(session);
+        foreach (double rate in new[] { 1_250_000_000d, 12_500_000d })
+        {
+            session.Metrics = SensorHostMetrics.Empty with
+            {
+                NetworkInterfaces = SensorHostMetricGroups.Ok<SensorHostNetworkInterfaceReading>(
+                    [new() { InterfaceIndex = 1, Name = "en0", ReceiveBytesPerSecond = SensorHostMetricValue.Ok(rate, 1),
+                        SendBytesPerSecond = SensorHostMetricValue.Ok(rate, 1) }], 1),
+            };
+            await window.RefreshLiveAsync();
+        }
+        window.SetMeasurementSettings(RateUnitSystem.DecimalBits, 5);
+        Assert.Equal("100 Mbps", window.FindControl<TextBlock>("ReducedNetworkReceiveText")!.Text);
+        window.SetMeasurementSettings(RateUnitSystem.FixedKilobitsPerSecond, 5);
+        Assert.Equal("100000 Kb/s", window.FindControl<TextBlock>("ReducedNetworkSendText")!.Text);
+        Assert.Equal("10000000 Kb/s", window.FindControl<TextBlock>("NetworkPeakReceiveText")!.Text);
+        Assert.Equal("10000000 Kb/s", window.FindControl<TextBlock>("ReducedNetworkPeakSendText")!.Text);
+        Assert.Equal(2, session.Calls);
+        await window.RefreshLiveAsync();
+        Assert.Equal(11, session.Gap);
+        window.SetMeasurementSettings(RateUnitSystem.DecimalBytes, 0.5);
+        await window.RefreshLiveAsync();
+        Assert.Equal(11, session.Gap);
+        await window.RefreshLiveAsync();
+        Assert.Equal(3, session.Gap);
+    }
+
     private sealed class FakeSession : IMacSensorSession
     {
         public MacSensorConnectionStatus Status { get; set; } = new(MacSensorConnectionState.Connected);
@@ -295,10 +327,12 @@ public sealed class AvaloniaMainWindowTests
             MemoryUtilizationPercent = SensorHostMetricValue.Ok(25, 1),
         };
         internal bool Hang, Stopped, Disposed;
+        internal double Gap;
         internal int Calls;
-        public async ValueTask<SensorHostMetrics> SampleAsync(CancellationToken cancellationToken, bool includeHighLoadProcesses = false, bool resetHighLoadProcesses = false)
+        public async ValueTask<SensorHostMetrics> SampleAsync(CancellationToken cancellationToken, bool includeHighLoadProcesses = false, bool resetHighLoadProcesses = false, double maximumGapSeconds = SampleGapPolicy.MinimumSeconds)
         {
             Calls++;
+            Gap = maximumGapSeconds;
             LastProcessRequest = (includeHighLoadProcesses, resetHighLoadProcesses);
             if (Hang) await Task.Delay(Timeout.Infinite, cancellationToken);
             return Metrics;

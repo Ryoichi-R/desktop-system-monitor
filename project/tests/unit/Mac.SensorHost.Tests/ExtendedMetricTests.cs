@@ -7,6 +7,19 @@ namespace DesktopSystemMonitor.Mac.SensorHost.Tests;
 
 public sealed class ExtendedMetricTests
 {
+    [Fact]
+    public void Five_Second_Rate_Uses_Elapsed_Time_And_Rejects_Long_Suspends()
+    {
+        var counter = new NetworkCounter(1, "en0", 1, 1_000_000_000, 0, 0);
+        var collector = new NetworkMetricCollector(() => [counter]);
+        collector.Sample(Tick(0), Epoch, 10);
+        counter = counter with { Received = 62_500_000 };
+        var rate = collector.Sample(Tick(5), Epoch.AddSeconds(5), 10).Values.Single().ReceiveBytesPerSecond;
+        Assert.Equal(12_500_000, rate.Value);
+        Assert.Equal(SensorHostMetricStatus.WarmingUp,
+            collector.Sample(Tick(16), Epoch.AddSeconds(16), 10).Values.Single().ReceiveBytesPerSecond.Status);
+    }
+
     private static readonly DateTimeOffset Epoch = DateTimeOffset.UnixEpoch;
     private static long Tick(int second) => (second + 1L) * Stopwatch.Frequency;
     private static NetworkCounter Counter(uint received = 0, uint sent = 0) => new(1, "en0", 1, 1_000_000_000, received, sent, Is32Bit: true);

@@ -9,10 +9,13 @@ internal sealed class NetworkPeakHistory
     private RecentPeakTracker _receive = new();
     private RecentPeakTracker _send = new();
     private string? _identity;
-    private DateTimeOffset? _last;
+    private DateTimeOffset? _lastUpdate;
+    private DateTimeOffset? _lastValid;
+    private long? _lastSampleTicks;
     internal int Seconds { get; private set; } = 60;
-    internal string Receive { get; private set; } = "--";
-    internal string Send { get; private set; } = "--";
+    internal RateUnitSystem Unit { get; set; }
+    internal string Receive => FormatPeak(_receive.Peak);
+    internal string Send => FormatPeak(_send.Peak);
 
     internal void SetWindow(int seconds)
     {
@@ -24,27 +27,58 @@ internal sealed class NetworkPeakHistory
         Clear();
     }
 
-    internal void Update(SensorHostMetricGroup<SensorHostNetworkInterfaceReading> group, DateTimeOffset now)
+    internal void Update(SensorHostMetricGroup<SensorHostNetworkInterfaceReading> group, DateTimeOffset now, double maximumGapSeconds = SampleGapPolicy.MinimumSeconds)
     {
+        // Like the CPU peak, a brief warmup keeps the peak, but a real gap,
+        // a backward clock or a different interface set starts over.
+        if (now < _lastUpdate || now - _lastValid > TimeSpan.FromSeconds(maximumGapSeconds)) Clear();
+        _lastUpdate = now;
+        if (group.Status == SensorHostMetricStatus.WarmingUp) { Trim(now); return; }
         if (group.Status != SensorHostMetricStatus.Ok || group.Values.Length == 0) { Clear(); return; }
         string identity = string.Join(";", group.Values.OrderBy(v => v.InterfaceIndex).Select(v => $"{v.InterfaceIndex}:{v.Name}"));
-        if (identity != _identity || _last is { } last && (now < last || now - last > TimeSpan.FromSeconds(3))) Clear();
+        if (identity != _identity) Clear();
         _identity = identity;
         double receive = 0, send = 0;
+        bool warming = false;
         foreach (var item in group.Values)
         {
-            if (item.ReceiveBytesPerSecond.Status != SensorHostMetricStatus.Ok || item.SendBytesPerSecond.Status != SensorHostMetricStatus.Ok
-                || item.ReceiveBytesPerSecond.Value is not double rx || item.SendBytesPerSecond.Value is not double tx
-                || !double.IsFinite(rx) || !double.IsFinite(tx) || rx < 0 || tx < 0) { Clear(); return; }
-            receive += rx;
-            send += tx;
+            var rxMetric = item.ReceiveBytesPerSecond;
+            var txMetric = item.SendBytesPerSecond;
+            if (rxMetric.Status == SensorHostMetricStatus.Ok && txMetric.Status == SensorHostMetricStatus.Ok
+                && rxMetric.Value is double rx && txMetric.Value is double tx
+                && double.IsFinite(rx) && double.IsFinite(tx) && rx >= 0 && tx >= 0)
+            {
+                receive += rx;
+                send += tx;
+            }
+            else if (rxMetric.Status is SensorHostMetricStatus.Ok or SensorHostMetricStatus.WarmingUp
+                && txMetric.Status is SensorHostMetricStatus.Ok or SensorHostMetricStatus.WarmingUp
+                && (rxMetric.Status == SensorHostMetricStatus.WarmingUp || txMetric.Status == SensorHostMetricStatus.WarmingUp))
+            {
+                warming = true;
+            }
+            else
+            {
+                Clear();
+                return;
+            }
         }
+        // A partial total would understate the peak; wait for every interface.
+        if (warming) { Trim(now); return; }
         if (!double.IsFinite(receive) || !double.IsFinite(send)) { Clear(); return; }
+        if (_lastSampleTicks == group.SampledAtMonotonicTicks) { Trim(now); return; }
+        _lastSampleTicks = group.SampledAtMonotonicTicks;
         _receive.Add(now, receive);
         _send.Add(now, send);
-        _last = now;
-        Receive = BytesPerSecondFormatter.Format(_receive.Peak);
-        Send = BytesPerSecondFormatter.Format(_send.Peak);
+        _lastValid = now;
+    }
+
+    private string FormatPeak(double peak) => double.IsFinite(peak) ? BytesPerSecondFormatter.Format(peak, Unit) : "--";
+
+    private void Trim(DateTimeOffset now)
+    {
+        _receive.GetPeak(now);
+        _send.GetPeak(now);
     }
 
     private void Clear()
@@ -52,7 +86,7 @@ internal sealed class NetworkPeakHistory
         _receive.Clear();
         _send.Clear();
         _identity = null;
-        _last = null;
-        Receive = Send = "--";
+        _lastValid = null;
+        _lastSampleTicks = null;
     }
 }

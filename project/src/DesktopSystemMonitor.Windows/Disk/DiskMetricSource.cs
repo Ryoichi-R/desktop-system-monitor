@@ -1,4 +1,5 @@
 using DesktopSystemMonitor.Core.Metrics;
+using DesktopSystemMonitor.Core.Utility;
 using DesktopSystemMonitor.Windows.Pdh;
 
 namespace DesktopSystemMonitor.Windows.Disk;
@@ -30,7 +31,7 @@ public sealed class DiskMetricSource : IDiskMetricSource
     private readonly object _gate = new();
     private readonly Func<IReadOnlyList<ExpandedCounter>> _expandWildcard;
     private readonly Func<IDiskCounterQuery> _queryFactory;
-    private readonly Func<DateTimeOffset> _utcNow;
+    private readonly IClock _clock;
     private IDiskCounterQuery? _query;
     private string? _idlePath;
     private string? _readPath;
@@ -41,14 +42,14 @@ public sealed class DiskMetricSource : IDiskMetricSource
     private DiskAvailabilityReason _reason = DiskAvailabilityReason.SystemDiskResolveFailed;
     private bool _enabled;
     private bool _warmed;
-    private DateTimeOffset _nextRebuildAt = DateTimeOffset.MinValue;
-    private DateTimeOffset _lastRebuildAttemptAt = DateTimeOffset.MinValue;
+    private long? _retryScheduledTicks;
+    private long? _lastRebuildAttemptTicks;
 
     public DiskMetricSource() : this(
         new VolumeDiskResolver(),
         () => PdhQuery.ExpandCounters(IdleWildcard),
         () => new PdhDiskCounterQuery(),
-        () => DateTimeOffset.UtcNow)
+        new SystemClock())
     {
     }
 
@@ -56,7 +57,7 @@ public sealed class DiskMetricSource : IDiskMetricSource
         resolver,
         () => PdhQuery.ExpandCounters(IdleWildcard),
         () => new PdhDiskCounterQuery(),
-        () => DateTimeOffset.UtcNow)
+        new SystemClock())
     {
     }
 
@@ -64,12 +65,12 @@ public sealed class DiskMetricSource : IDiskMetricSource
         IVolumeDiskResolver resolver,
         Func<IReadOnlyList<ExpandedCounter>> expandWildcard,
         Func<IDiskCounterQuery> queryFactory,
-        Func<DateTimeOffset> utcNow)
+        IClock clock)
     {
         _resolver = resolver;
         _expandWildcard = expandWildcard;
         _queryFactory = queryFactory;
-        _utcNow = utcNow;
+        _clock = clock ?? throw new ArgumentNullException(nameof(clock));
     }
 
     public static IReadOnlyList<int> EnumerateAvailableDiskNumbers() => PdhQuery.ExpandCounters(IdleWildcard)
@@ -109,7 +110,7 @@ public sealed class DiskMetricSource : IDiskMetricSource
         {
             return ValueTask.FromResult(DiskSnapshot.Unavailable());
         }
-        if (_query is null && _utcNow() >= _nextRebuildAt)
+        if (_query is null && _retryScheduledTicks is long scheduled && RetryDue(scheduled))
         {
             RebuildSafely();
         }
@@ -129,11 +130,7 @@ public sealed class DiskMetricSource : IDiskMetricSource
         if (!collected)
         {
             string failedLabel = _label;
-            if (_utcNow() - _lastRebuildAttemptAt >= RebuildRetryDelay)
-            {
-                _lastRebuildAttemptAt = _utcNow();
-                RebuildSafely();
-            }
+            TryRebuildAfterFailure();
             return ValueTask.FromResult(DiskSnapshot.Unavailable(failedLabel, DiskAvailabilityReason.CollectionFailed));
         }
         if (!_warmed)
@@ -158,11 +155,7 @@ public sealed class DiskMetricSource : IDiskMetricSource
         if (!readSucceeded || read < 0 || write < 0)
         {
             string failedLabel = _label;
-            if (_utcNow() - _lastRebuildAttemptAt >= RebuildRetryDelay)
-            {
-                _lastRebuildAttemptAt = _utcNow();
-                RebuildSafely();
-            }
+            TryRebuildAfterFailure();
             return ValueTask.FromResult(DiskSnapshot.Unavailable(failedLabel, DiskAvailabilityReason.CounterReadFailed));
         }
         return ValueTask.FromResult(new DiskSnapshot
@@ -207,7 +200,7 @@ public sealed class DiskMetricSource : IDiskMetricSource
         _activeDiskNumber = null;
         if (!_enabled)
         {
-            _nextRebuildAt = DateTimeOffset.MaxValue;
+            _retryScheduledTicks = null;
             return;
         }
         int? requested = _requestedDiskNumber;
@@ -295,10 +288,20 @@ public sealed class DiskMetricSource : IDiskMetricSource
             return;
         }
         _query = query;
-        _nextRebuildAt = DateTimeOffset.MaxValue;
+        _retryScheduledTicks = null;
     }
 
-    private void ScheduleRetry() => _nextRebuildAt = _utcNow() + RebuildRetryDelay;
+    private void ScheduleRetry() => _retryScheduledTicks = _clock.GetTimestampTicks();
+
+    private bool RetryDue(long since) =>
+        _clock.TicksToSeconds(_clock.GetTimestampTicks() - since) >= RebuildRetryDelay.TotalSeconds;
+
+    private void TryRebuildAfterFailure()
+    {
+        if (_lastRebuildAttemptTicks is long last && !RetryDue(last)) return;
+        _lastRebuildAttemptTicks = _clock.GetTimestampTicks();
+        RebuildSafely();
+    }
 
     public void Dispose()
     {

@@ -1,3 +1,6 @@
+using System.Globalization;
+using DesktopSystemMonitor.Core.Formatting;
+using Avalonia.Input;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input.Platform;
@@ -36,6 +39,14 @@ internal sealed class MacSettingsWindow : Window
     private bool _refreshing;
     internal Button RecoverButton { get; } = new() { Content = "バックアップから復旧", HorizontalAlignment = HorizontalAlignment.Left };
     internal TextBlock SensorStatusText { get; } = new() { TextWrapping = TextWrapping.Wrap };
+    private static readonly RateUnitSystem[] Units =
+        [RateUnitSystem.DecimalBytes, RateUnitSystem.DecimalBits, RateUnitSystem.FixedKilobitsPerSecond];
+    internal ComboBox UnitInput { get; } = new() { ItemsSource = new[] { "Bytes/s（自動）", "bits/s（自動）", "Kb/s固定" } };
+    internal TextBox IntervalInput { get; } = new();
+    internal TextBlock IntervalError { get; } = new() { TextWrapping = TextWrapping.Wrap, IsVisible = false };
+    internal TextBlock PeakWarning { get; } = Hint("集計期間が更新間隔の4倍未満のため、最大値のサンプル数が少なくなります。");
+    internal CheckBox[] Rows { get; } =
+        [new() { Content = "CPU" }, new() { Content = "MEM" }, new() { Content = "GPU" }, new() { Content = "NET" }];
     internal NumericUpDown ScaleInput { get; } = Number(50, 150);
     internal NumericUpDown CpuPeakInput { get; } = Number(10, 60);
     internal NumericUpDown NetworkPeakInput { get; } = Number(10, 60);
@@ -71,12 +82,21 @@ internal sealed class MacSettingsWindow : Window
             {
                 Category("表示", Field("表示倍率（%）", ScaleInput), Hint("50〜150%を1%単位で変更できます。"),
                     Field("表示形式", DisplayModeInput), Field("表示階層", LayerInput), ClickThroughInput,
+                    Field("表示する行", new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal, Spacing = 12,
+                        Children = { Rows[0], Rows[1], Rows[2], Rows[3] },
+                    }),
+                    Hint("最低1行は表示が必要です。非表示の行も計測を続けます。"),
                     Hint("位置を変えるにはクリック透過を解除し、モニターをドラッグします。")),
                 Category("動作", FullScreenInput, StartupInput,
                     Hint("全画面中もメニューバーの「モニターを表示」から再表示できます。")),
-                Category("計測", Field("CPU最大値の集計期間（秒）", CpuPeakInput),
+                Category("計測", Field("通信速度の単位", UnitInput),
+                    Field("更新間隔（秒、0.5〜5）", IntervalInput), IntervalError,
+                    Hint("小数点は . を使い、Enter またはフォーカス移動で確定します。通信速度は間隔ごとの平均、MAXはその最大値です。GPU電力は直近2回の平均です（5秒間隔なら約10秒分）。"),
+                    Field("CPU最大値の集計期間（秒）", CpuPeakInput),
                     Field("ネットワーク最大値の集計期間（秒）", NetworkPeakInput),
-                    Hint("直近10〜60秒の最大値を表示します。計測は1秒ごとに更新されます。")),
+                    Hint("直近10〜60秒の最大値を表示します。"), PeakWarning),
                 Category("診断", DiagnosticsInput, SensorStatusText, RecoverButton, Hint("問題の調査が必要なときに有効にしてください。")),
                 Category("バージョン情報", VersionInformationText, CopyVersionInformationButton, CopyVersionInformationStatus)
             }
@@ -85,6 +105,21 @@ internal sealed class MacSettingsWindow : Window
         CopyVersionInformationButton.Click += CopyVersionInformation_Click;
         RecoverButton.Click += (_, _) => _monitor.RecoverSettings();
         Refresh();
+        UnitInput.SelectionChanged += (_, _) => Change(() =>
+        {
+            if (UnitInput.SelectedIndex >= 0)
+                _monitor.SetMeasurementSettings(Units[UnitInput.SelectedIndex], _monitor.Settings.SamplingIntervalSeconds);
+        });
+        IntervalInput.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            CommitInterval();
+            e.Handled = true;
+        };
+        IntervalInput.LostFocus += (_, _) => CommitInterval();
+        foreach (var row in Rows)
+            row.Click += (_, _) => Change(() => _monitor.SetVisibleRows(Rows[0].IsChecked == true,
+                Rows[1].IsChecked == true, Rows[2].IsChecked == true, Rows[3].IsChecked == true));
         ScaleInput.ValueChanged += (_, _) => Change(() => { if (ScaleInput.Value is decimal value) _monitor.SetWidgetScale((double)value / 100); });
         CpuPeakInput.ValueChanged += (_, _) => Change(() => { if (CpuPeakInput.Value is decimal value) _monitor.SetCpuPeakWindow((int)value); });
         NetworkPeakInput.ValueChanged += (_, _) => Change(() => { if (NetworkPeakInput.Value is decimal value) _monitor.SetNetworkPeakWindow((int)value); });
@@ -109,6 +144,20 @@ internal sealed class MacSettingsWindow : Window
         Closed += (_, _) => _monitor.WidgetSettingsChanged -= OnSettingsChanged;
     }
 
+    internal void CommitInterval()
+    {
+        if (_refreshing) return;
+        if (!double.TryParse(IntervalInput.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double interval)
+            || !double.IsFinite(interval) || interval is < 0.5 or > 5)
+        {
+            IntervalError.Text = FormattableString.Invariant($"0.5〜5の数値を入力してください（小数点は . ）。現在は{_monitor.Settings.SamplingIntervalSeconds}秒です。");
+            IntervalError.IsVisible = true;
+            return;
+        }
+        IntervalError.IsVisible = false;
+        Change(() => _monitor.SetMeasurementSettings(_monitor.Settings.Unit, interval));
+    }
+
     private void Change(Action change)
     {
         if (_refreshing) return;
@@ -123,6 +172,17 @@ internal sealed class MacSettingsWindow : Window
         _refreshing = true;
         try
         {
+            var settings = _monitor.Settings;
+            UnitInput.SelectedIndex = Array.IndexOf(Units, settings.Unit);
+            if (!IntervalInput.IsFocused && !IntervalError.IsVisible)
+                IntervalInput.Text = settings.SamplingIntervalSeconds.ToString(CultureInfo.InvariantCulture);
+            PeakWarning.IsVisible = Math.Min(settings.CpuPeakWindowSeconds, settings.NetworkPeakWindowSeconds)
+                < 4 * settings.SamplingIntervalSeconds;
+            Rows[0].IsChecked = settings.ShowCpuMetrics;
+            Rows[1].IsChecked = settings.ShowMemoryMetrics;
+            Rows[2].IsChecked = settings.ShowGpuMetrics;
+            Rows[3].IsChecked = settings.ShowNetworkMetrics;
+            foreach (var row in Rows) row.IsEnabled = settings.RowCount > 1 || row.IsChecked != true;
             ScaleInput.Value = (decimal)Math.Round(_monitor.WidgetScale * 100);
             DisplayModeInput.SelectedIndex = _monitor.DisplayMode == WidgetDisplayMode.Reduced ? 1 : 0;
             LayerInput.SelectedIndex = _monitor.DesktopLayer ? 2 : _monitor.Topmost ? 1 : 0;

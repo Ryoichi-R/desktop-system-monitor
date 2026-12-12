@@ -9,7 +9,7 @@ internal sealed class ThermalMetricCollector(ITemperatureReader temperature, IGp
     private DateTimeOffset? _wall;
     private double? _lastWatts;
 
-    internal SensorHostMetrics Sample(SensorHostMetrics metrics, long now, DateTimeOffset wall)
+    internal SensorHostMetrics Sample(SensorHostMetrics metrics, long now, DateTimeOffset wall, double maximumGapSeconds = SampleGapPolicy.MinimumSeconds)
     {
         SensorHostMetricValue cpu = SensorHostMetricValue.Unavailable(), gpu = SensorHostMetricValue.Unavailable();
         try
@@ -33,7 +33,7 @@ internal sealed class ThermalMetricCollector(ITemperatureReader temperature, IGp
         try
         {
             double seconds = (now - _previous) / (double)Stopwatch.Frequency;
-            if (_wall is { } last && (seconds is <= 0 or > 3 || (wall - last).TotalSeconds is < 0 or > 3))
+            if (_wall is { } last && SampleGapPolicy.IsDiscontinuous(seconds, wall - last, maximumGapSeconds))
             { energy.Reset(); _lastWatts = null; }
             double? joules = energy.ReadJoules();
             if (joules is null) { power = SensorHostMetricValue.WarmingUp(); _lastWatts = null; }

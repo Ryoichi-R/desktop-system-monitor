@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using DesktopSystemMonitor.Core.Formatting;
 
 namespace DesktopSystemMonitor.Core.Settings;
@@ -115,6 +116,22 @@ public sealed record AppSettings
 
     public string? PinnedGpuLuidHex { get; init; }
     public ImmutableArray<ulong> SelectedNetworkAdapterLuids { get; init; } = ImmutableArray<ulong>.Empty;
+
+    internal ulong? GetPinnedGpuLuid()
+    {
+        if (string.IsNullOrWhiteSpace(PinnedGpuLuidHex))
+        {
+            return null;
+        }
+        ReadOnlySpan<char> token = PinnedGpuLuidHex.AsSpan().Trim();
+        if (token.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            token = token[2..];
+        }
+        return ulong.TryParse(token, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong luid)
+            ? luid
+            : null;
+    }
 
     public string? SavedMonitorDeviceName { get; init; }
     public double? SavedRightEdgeDip { get; init; }
@@ -233,6 +250,9 @@ public sealed record AppSettings
             PlacementAnchor = placementAnchor,
             HorizontalMarginDip = horizontalMargin,
             VerticalMarginDip = verticalMargin,
+            SavedRightEdgeDip = SavedRightEdgeDip is { } right && double.IsFinite(right) ? right : null,
+            SavedTopEdgeDip = SavedTopEdgeDip is { } top && double.IsFinite(top) ? top : null,
+            SavedMonitorDpi = SavedMonitorDpi is { } dpi && double.IsFinite(dpi) && dpi > 0 ? dpi : null,
             PlacementXRatio = placementXRatio,
             PlacementYRatio = placementYRatio,
             SavedWorkAreaWidthDip = savedWorkAreaWidth,

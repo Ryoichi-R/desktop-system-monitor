@@ -15,18 +15,23 @@ internal sealed class BasicMetricCollector(IBasicMetricReader reader)
 {
     private uint[]? _previous;
     private long _previousTime;
+    private DateTimeOffset _previousWall;
 
-    internal SensorHostMetrics Sample()
+    internal SensorHostMetrics Sample(double maximumGapSeconds = SampleGapPolicy.MinimumSeconds)
     {
         var metrics = SensorHostMetrics.Empty;
         long now = Stopwatch.GetTimestamp();
         try
         {
             uint[] current = reader.ReadCpuTicks();
-            double? percent = _previous is not null && Stopwatch.GetElapsedTime(_previousTime, now) <= TimeSpan.FromSeconds(10)
+            var wall = DateTimeOffset.UtcNow;
+            double elapsed = Stopwatch.GetElapsedTime(_previousTime, now).TotalSeconds;
+            double? percent = _previous is not null &&
+                !SampleGapPolicy.IsDiscontinuous(elapsed, wall - _previousWall, maximumGapSeconds)
                 ? CpuPercent(_previous, current) : null;
             _previous = current;
             _previousTime = now;
+            _previousWall = wall;
             metrics = metrics with { CpuUtilizationPercent = percent is double value ? SensorHostMetricValue.Ok(value, now) : SensorHostMetricValue.WarmingUp() };
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or OverflowException)

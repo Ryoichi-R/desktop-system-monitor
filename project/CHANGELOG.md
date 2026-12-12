@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- 0.5.2 protects settings against stale writes on both platforms. macOS
+  preserves unreadable backups, handles large extension fields and counts
+  cached samples only once in peak history. Windows resets peaks when the
+  monitored device selection changes, relearns a raised battery limit and
+  discards nonfinite saved coordinates and invalid DPI values.
+
+- 0.5.1 keeps the macOS CPU peak across brief warmups and handles malformed
+  Unicode in settings on both platforms. Windows preserves newer backups
+  and disconnected disk selections, separates peaks across disks, and resumes
+  charge limit learning after a reset. Clock changes no longer stall GPU or
+  disk retries or mix old battery samples into new time estimates.
+  On macOS, opening or closing the process details right after a sample no
+  longer computes rates over a few milliseconds (spikes in CPU and network
+  values and their MAX); requests within 0.4 seconds reuse the previous
+  result. One delayed update no longer restarts the rates, the network MAX
+  survives a brief warmup like the CPU peak, and the bundle disables App Nap.
+  **Compatibility:** macOS settings are saved as format 2. 0.4.0 and earlier
+  treat it as a newer file, keep it unchanged and run with defaults instead
+  of dropping the unit, interval and row settings.
+
+- 0.5.0 adds selectable network units, a 0.5–5 second sampling interval and
+  individual CPU, MEM, GPU and NET rows to both macOS layouts. The app and
+  SensorHost use protocol v4 and must be updated together. Windows版は機能変更なし。
+
 - 0.4.0 lets the Windows widget scale go down to 50% (previously 75%) in both
   the standard and reduced widths; the upper limit stays at 200% and the
   default at 100%. The settings window rejects values outside 50–200% with a

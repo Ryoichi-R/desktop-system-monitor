@@ -15,12 +15,11 @@ internal sealed class GpuMetricCollector(IGpuReader reader) : IDisposable
     private bool _primed;
     private long _previous;
     private DateTimeOffset _previousWall;
-    internal SensorHostMetricValue Sample(long now, DateTimeOffset wall)
+    internal SensorHostMetricValue Sample(long now, DateTimeOffset wall, double maximumGapSeconds = SampleGapPolicy.MinimumSeconds)
     {
         try
         {
-            if (_primed && (Stopwatch.GetElapsedTime(_previous, now) > TimeSpan.FromSeconds(3)
-                || (wall - _previousWall).TotalSeconds is < 0 or > 3))
+            if (_primed && SampleGapPolicy.IsDiscontinuous(Stopwatch.GetElapsedTime(_previous, now).TotalSeconds, wall - _previousWall, maximumGapSeconds))
             {
                 reader.Reset();
                 _primed = false;
@@ -101,13 +100,32 @@ internal sealed class NativeMetricCollector : IDisposable
     private readonly BasicMetricCollector _basic = new(new MachBasicMetricReader());
     private readonly NetworkMetricCollector _network = new(NativeNetworkReader.Read);
     private readonly GpuMetricCollector _gpu = new(new NativeGpuReader());
+    private readonly RecentMetricsCache _recent = new();
 
-    internal SensorHostMetrics Sample(bool includeHighLoadProcesses = false, bool resetHighLoadProcesses = false)
+    internal SensorHostMetrics Sample(bool includeHighLoadProcesses = false, bool resetHighLoadProcesses = false,
+        double maximumGapSeconds = SampleGapPolicy.MinimumSeconds)
     {
-        var metrics = _basic.Sample();
         long now = Stopwatch.GetTimestamp();
         var wall = DateTimeOffset.UtcNow;
-        return _thermal.Sample(_disk.Sample(metrics, now, wall) with { HighLoadProcesses = _processes.Sample(now, wall, includeHighLoadProcesses, resetHighLoadProcesses), NetworkInterfaces = _network.Sample(now, wall), GpuUtilizationPercent = _gpu.Sample(now, wall) }, now, wall);
+        if (_recent.TryGet(now, wall, out var recent))
+        {
+            return recent with
+            {
+                HighLoadProcesses = _processes.Sample(now, wall, includeHighLoadProcesses, resetHighLoadProcesses, maximumGapSeconds),
+            };
+        }
+        var metrics = _basic.Sample(maximumGapSeconds);
+        now = Stopwatch.GetTimestamp();
+        wall = DateTimeOffset.UtcNow;
+        metrics = _disk.Sample(metrics, now, wall, maximumGapSeconds) with
+        {
+            HighLoadProcesses = _processes.Sample(now, wall, includeHighLoadProcesses, resetHighLoadProcesses, maximumGapSeconds),
+            NetworkInterfaces = _network.Sample(now, wall, maximumGapSeconds),
+            GpuUtilizationPercent = _gpu.Sample(now, wall, maximumGapSeconds),
+        };
+        metrics = _thermal.Sample(metrics, now, wall, maximumGapSeconds);
+        _recent.Store(now, wall, metrics);
+        return metrics;
     }
 
     public void Dispose() { _gpu.Dispose(); _thermal.Dispose(); }

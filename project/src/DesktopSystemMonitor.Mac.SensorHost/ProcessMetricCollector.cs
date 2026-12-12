@@ -14,14 +14,20 @@ internal sealed class ProcessMetricCollector(Func<ProcessCounters> read)
     private Dictionary<int, ProcessCounter> _previous = new();
     private long _tick;
     private DateTimeOffset _wall;
+    private SensorHostMetricGroup<SensorHostProcessReading>? _last;
 
-    internal SensorHostMetricGroup<SensorHostProcessReading> Sample(long now, DateTimeOffset wall, bool include = true, bool reset = false)
+    internal SensorHostMetricGroup<SensorHostProcessReading> Sample(long now, DateTimeOffset wall, bool include = true, bool reset = false, double maximumGapSeconds = SampleGapPolicy.MinimumSeconds)
     {
         if (!include || reset)
         {
             _previous.Clear();
             _tick = 0;
+            _last = null;
         }
+        // Keep the baseline for an off-schedule request; its window would be too short.
+        if (_tick != 0 && _last is { } last &&
+            SampleGapPolicy.IsTooShortForRate((now - _tick) / (double)Stopwatch.Frequency, wall - _wall))
+            return last;
         if (!include) return SensorHostMetricGroups.Unavailable<SensorHostProcessReading>();
         try
         {
@@ -36,7 +42,7 @@ internal sealed class ProcessMetricCollector(Func<ProcessCounters> read)
                     throw new InvalidDataException("Invalid process counter.");
             }
             double seconds = (now - _tick) / (double)Stopwatch.Frequency;
-            bool warmup = _tick == 0 || seconds is <= 0 or > 3 || (wall - _wall).TotalSeconds is < 0 or > 3;
+            bool warmup = _tick == 0 || SampleGapPolicy.IsDiscontinuous(seconds, wall - _wall, maximumGapSeconds);
             var result = new List<SensorHostProcessReading>();
             if (!warmup)
             {
@@ -59,13 +65,14 @@ internal sealed class ProcessMetricCollector(Func<ProcessCounters> read)
                 }
             }
             _previous = current; _tick = now; _wall = wall;
-            return warmup
+            _last = warmup
                 ? new() { Status = SensorHostMetricStatus.WarmingUp, Values = [], SampledAtMonotonicTicks = 0 }
                 : SensorHostMetricGroups.Ok(result.OrderByDescending(x => x.CpuUtilizationPercent.Value).ThenBy(x => x.ProcessId).Take(10).ToArray(), now);
+            return _last;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or OverflowException or DllNotFoundException or EntryPointNotFoundException)
         {
-            _previous.Clear(); _tick = 0;
+            _previous.Clear(); _tick = 0; _last = null;
             return SensorHostMetricGroups.Unavailable<SensorHostProcessReading>();
         }
     }

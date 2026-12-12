@@ -25,7 +25,11 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
     internal int NetworkPeakWindowSeconds => _settings.NetworkPeakWindowSeconds;
     private const double StandardWidgetWidth = 280;
     private const double ReducedWidgetWidth = 150;
-    private const double WidgetHeight = 220;
+    internal MacWidgetSettings Settings => _settings;
+    private readonly DispatcherTimer _fullScreenTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private double _previousInterval = 1;
+    private double _maximumGapSeconds = SampleGapPolicy.MinimumSeconds;
+    private bool _processRefreshPending;
     private IMacWidgetSettingsStore? _settingsStore;
     private MacWidgetSettingsStore? _recoveryStore;
     private MacSettingsRecovery? _recovery;
@@ -105,8 +109,7 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
             if (Position == _automaticPosition) return;
             _automaticPosition = null;
             _settings = _settings with { X = Position.X, Y = Position.Y };
-            _saveTimer.Stop();
-            _saveTimer.Start();
+            QueueSettingsSave();
         };
         _saveTimer.Tick += (_, _) => SaveSettings();
     }
@@ -143,36 +146,46 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
         _session = session ?? new MacSensorSession();
         RefreshButton.Header = "センサーを再接続";
         if (session is null && OperatingSystem.IsMacOS()) _fullScreenDetector = new MacFullScreenDetector();
-        _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _fullScreenTimer.Tick += OnFullScreenTick;
+        _fullScreenTimer.Start();
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(_settings.SamplingIntervalSeconds) };
         _timer.Tick += OnTimerTick;
         _timer.Start();
     }
 
-    private async void OnTimerTick(object? sender, EventArgs e)
+    private void OnFullScreenTick(object? sender, EventArgs e)
     {
         if (_disposed) return;
         if (_fullScreenDetector is not null)
             UpdateFullScreenVisibility(_fullScreenDetector.IsForegroundFullScreen(TryGetPlatformHandle()?.Handle ?? IntPtr.Zero));
-        await RefreshLiveAsync();
     }
+
+    private async void OnTimerTick(object? sender, EventArgs e) => await RefreshLiveAsync();
 
     internal async Task RefreshLiveAsync()
     {
         if (_disposed || _sampling || _reconnecting || _session is null || _lifetime.IsCancellationRequested) return;
+        _processRefreshPending = false;
         _sampling = true;
         long epoch = _sessionEpoch;
         var processWindow = VisibleProcessWindow();
         long processEpoch = _processWindowEpoch;
         try
         {
+            double interval = _settings.SamplingIntervalSeconds;
+            double gap = SampleGapPolicy.AllowedSeconds(_previousInterval, interval);
             SensorHostMetrics metrics = await _session.SampleAsync(_lifetime.Token, processWindow is not null,
-                processWindow is not null && processEpoch != _sampledProcessWindowEpoch);
+                processWindow is not null && processEpoch != _sampledProcessWindowEpoch, gap);
             if (_disposed || epoch != _sessionEpoch) return;
+            _previousInterval = interval;
+            _maximumGapSeconds = gap;
             _sampledProcessWindowEpoch = processEpoch;
             ApplyLiveMetrics(metrics, processWindow is not null && processEpoch == _processWindowEpoch);
         }
         catch (OperationCanceledException) { }
         finally { _sampling = false; }
+        if (_processRefreshPending && VisibleProcessWindow() is not null)
+            await RefreshLiveAsync();
     }
 
     internal async Task ReconnectSensorsAsync()
@@ -200,8 +213,6 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
         UpdateMetric("Cpu", metrics.CpuUtilizationPercent.Status == SensorHostMetricStatus.Ok, metrics.CpuUtilizationPercent.Value ?? double.NaN);
         UpdateMetric("Memory", metrics.MemoryUtilizationPercent.Status == SensorHostMetricStatus.Ok, metrics.MemoryUtilizationPercent.Value ?? double.NaN);
         UpdateMetric("Gpu", metrics.GpuUtilizationPercent.Status == SensorHostMetricStatus.Ok, metrics.GpuUtilizationPercent.Value ?? double.NaN);
-        NetworkReceiveText.Text = ReducedNetworkReceiveText.Text = FormatNetwork(metrics.NetworkInterfaces, receive: true);
-        NetworkSendText.Text = ReducedNetworkSendText.Text = FormatNetwork(metrics.NetworkInterfaces, receive: false);
         string? networkReason = metrics.NetworkInterfaces.Values.Any(entry => entry.ReceiveBytesPerSecond.Reason == SensorHostMetricReason.CounterRange)
             ? "カウンターの周回を判定できません" : null;
         ToolTip.SetTip(NetworkReceiveValue, networkReason);
@@ -212,7 +223,14 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
         UpdateThermalDetails(metrics, now);
         MemoryUsageText.Text = FormatMemoryUsage(metrics);
         ToolTip.SetTip(CpuText, FormatLivePercent("CPU", metrics.CpuUtilizationPercent));
-        var status = _session!.Status;
+        RenderStatus();
+    }
+
+    private void RenderStatus()
+    {
+        if (_session is null) return;
+        var metrics = _lastMetrics;
+        var status = _session.Status;
         if (status != _lastConnectionStatus)
         {
             Program.Diagnostics.RecordSensorStatus(status);
@@ -221,7 +239,7 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
         StatusMenu.Header = status.State switch
         {
             MacSensorConnectionState.Connecting => "SensorHost: 接続中",
-            MacSensorConnectionState.Connected => "1秒周期で更新中（取得不可の指標は N/A）",
+            MacSensorConnectionState.Connected => FormattableString.Invariant($"{_settings.SamplingIntervalSeconds}秒周期で更新中（取得不可の指標は N/A）"),
             MacSensorConnectionState.RetryWaiting => "SensorHost: 再接続待ち／取得不可",
             MacSensorConnectionState.RetryStopped => "再接続を停止しました。メニューから再接続できます",
             _ => "SensorHost: 終了",
@@ -240,7 +258,7 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
 
     internal void UpdateThermalDetails(SensorHostMetrics metrics, DateTimeOffset now)
     {
-        _cpuPeaks.Update(metrics.CpuUtilizationPercent, now);
+        _cpuPeaks.Update(metrics.CpuUtilizationPercent, now, _maximumGapSeconds);
         CpuPeakText.Text = ReducedCpuPeakText.Text = _cpuPeaks.Text;
         CpuTemperatureText.Text = ReducedCpuTemperatureText.Text = FormatDetail(metrics.CpuTemperatureCelsius, true);
         GpuTemperatureText.Text = ReducedGpuTemperatureText.Text = FormatDetail(metrics.GpuTemperatureCelsius, true);
@@ -271,24 +289,31 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
     {
         _networkPeaks.SetWindow(seconds);
         _settings = _settings with { NetworkPeakWindowSeconds = seconds };
-        RenderNetworkPeaks();
+        RenderNetwork();
         SaveSettings();
     }
 
     internal void UpdateNetworkPeaks(SensorHostMetricGroup<SensorHostNetworkInterfaceReading> group, DateTimeOffset now)
     {
-        _networkPeaks.Update(group, now);
-        RenderNetworkPeaks();
+        _networkPeaks.Update(group, now, _maximumGapSeconds);
+        RenderNetwork();
     }
 
-    private void RenderNetworkPeaks()
+    private void RenderNetwork()
     {
+        var unit = _settings.Unit;
+        _networkPeaks.Unit = unit;
+        NetworkReceiveText.Text = ReducedNetworkReceiveText.Text = FormatNetwork(_lastMetrics.NetworkInterfaces, true, unit);
+        NetworkSendText.Text = ReducedNetworkSendText.Text = FormatNetwork(_lastMetrics.NetworkInterfaces, false, unit);
+        bool fixedRate = unit == RateUnitSystem.FixedKilobitsPerSecond;
+        NetworkReceiveValue.FontSize = NetworkSendValue.FontSize = fixedRate ? 12 : 15;
+        ReducedNetworkReceiveText.FontSize = ReducedNetworkSendText.FontSize = fixedRate ? 10 : 13;
         NetworkPeakLabel.Text = ReducedNetworkPeakLabel.Text = $"{NetworkPeakWindowSeconds}s max";
         NetworkPeakReceiveText.Text = ReducedNetworkPeakReceiveText.Text = _networkPeaks.Receive;
         NetworkPeakSendText.Text = ReducedNetworkPeakSendText.Text = _networkPeaks.Send;
     }
 
-    internal static string FormatNetwork(SensorHostMetricGroup<SensorHostNetworkInterfaceReading> group, bool receive)
+    internal static string FormatNetwork(SensorHostMetricGroup<SensorHostNetworkInterfaceReading> group, bool receive, RateUnitSystem unit = RateUnitSystem.DecimalBytes)
     {
         if (group.Status != SensorHostMetricStatus.Ok || group.Values.Length == 0) return "N/A";
         double total = 0;
@@ -299,7 +324,7 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
             if (metric.Status != SensorHostMetricStatus.Ok || metric.Value is not double value || !double.IsFinite(value) || value < 0) return "N/A";
             total += value;
         }
-        return double.IsFinite(total) ? BytesPerSecondFormatter.Format(total) : "N/A";
+        return double.IsFinite(total) ? BytesPerSecondFormatter.Format(total, unit) : "N/A";
     }
 
     internal static string FormatLivePercent(string label, SensorHostMetricValue metric) =>
@@ -320,10 +345,18 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;
-        SaveSettings();
+        try { SaveSettings(); }
+        finally { await ReleaseResourcesAsync(); }
+        GC.SuppressFinalize(this);
+    }
+
+    private async ValueTask ReleaseResourcesAsync()
+    {
         _disposed = true;
         UnsubscribeScreens();
         _saveTimer.Stop();
+        _fullScreenTimer.Stop();
+        _fullScreenTimer.Tick -= OnFullScreenTick;
         _timer?.Stop();
         if (_timer is not null) _timer.Tick -= OnTimerTick;
         _session?.StopPolling();
@@ -335,7 +368,6 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
         _memorySource.Dispose();
         _gpuSource.Dispose();
         _lifetime.Dispose();
-        GC.SuppressFinalize(this);
     }
 
     internal void UpdateMetric(string name, bool available, double value)
@@ -412,7 +444,10 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
     {
         if (e.Property != IsVisibleProperty && e.Property != WindowStateProperty) return;
         _processWindowEpoch++;
-        VisibleProcessWindow()?.Update(SensorHostMetricGroups.Unavailable<SensorHostProcessReading>());
+        if (VisibleProcessWindow() is not { } window) return;
+        window.Update(SensorHostMetricGroups.Unavailable<SensorHostProcessReading>());
+        _processRefreshPending = _sampling;
+        if (!_sampling) _ = RefreshLiveAsync();
     }
 
     internal void ShowMonitor()
@@ -518,6 +553,7 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
                     {
                         MacSettingsStatus.Recoverable => "設定を読み込めません。バックアップから復旧できます",
                         MacSettingsStatus.FutureVersion => "新しいバージョンの設定です。保存を停止しています",
+                        MacSettingsStatus.TooLarge => "設定データが保存上限の64 KiBを超えるため、元ファイルを保持して保存を停止しています",
                         MacSettingsStatus.Inaccessible => "設定にアクセスできません。保存を停止しています",
                         _ => "設定を読み込めません。元ファイルを保持し、保存を停止しています",
                     };
@@ -587,7 +623,8 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
         _restoringSettings = true;
         try
         {
-            _settings = settings;
+            _settings = settings.Normalize();
+            ApplySamplingInterval();
             Program.Diagnostics.Enabled = _settings.DiagnosticLogging;
             SetWidgetScale(_settings.Scale);
             SetNetworkPeakWindow(_settings.NetworkPeakWindowSeconds);
@@ -711,6 +748,19 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
                 _settingsStore.Save(_settings);
                 SettingsMessage = "設定は自動保存されます";
             }
+            catch (MacSettingsChangedException)
+            {
+                SettingsMessage = "設定ファイルが変更されたため保存を停止しました。設定を確認してアプリを再起動してください";
+                _settingsStore = null;
+            }
+            catch (MacSettingsSizeException)
+            {
+                SettingsMessage = "設定データが64 KiBを超えるため保存できません。設定ファイルのサイズを確認してください";
+            }
+            catch (JsonException)
+            {
+                SettingsMessage = "設定を保存できません。設定データの形式を確認してください";
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 SettingsMessage = "設定を保存できません。保存先へのアクセスを確認してください";
@@ -784,12 +834,60 @@ public sealed partial class AvaloniaMainWindow : Window, IAsyncDisposable
         _layerController.SetClickThrough(_settings.ClickThrough);
     }
 
+    internal void SetMeasurementSettings(RateUnitSystem unit, double interval)
+    {
+        if (!double.IsFinite(interval) || interval is < 0.5 or > 5 || !Enum.IsDefined(unit)) return;
+        if (_settings.Unit == unit && _settings.SamplingIntervalSeconds == interval) return;
+        _settings = _settings with { NetworkUnitSystem = unit.ToString(), SamplingIntervalSeconds = interval };
+        ApplySamplingInterval();
+        RenderNetwork();
+        QueueSettingsSave();
+    }
+
+    private void ApplySamplingInterval()
+    {
+        var period = TimeSpan.FromSeconds(_settings.SamplingIntervalSeconds);
+        if (_timer is not null && _timer.Interval != period)
+        {
+            _timer.Stop();
+            _timer.Interval = period;
+            _timer.Start();
+        }
+        RenderStatus();
+    }
+
+    internal void SetVisibleRows(bool cpu, bool memory, bool gpu, bool network)
+    {
+        if (!(cpu || memory || gpu || network)) return;
+        _settings = _settings with
+        {
+            ShowCpuMetrics = cpu,
+            ShowMemoryMetrics = memory,
+            ShowGpuMetrics = gpu,
+            ShowNetworkMetrics = network,
+        };
+        ApplyWidgetLayout();
+        QueueSettingsSave();
+    }
+
+    private void QueueSettingsSave()
+    {
+        _saveTimer.Stop();
+        _saveTimer.Start();
+    }
+
     private void ApplyWidgetLayout()
     {
         bool reduced = DisplayMode == WidgetDisplayMode.Reduced;
         double informationWidth = reduced ? ReducedWidgetWidth : StandardWidgetWidth;
         WidgetContent.Width = informationWidth;
-        double contentHeight = reduced ? WidgetHeight + 16 : WidgetHeight;
+        StandardCpuRow.IsVisible = ReducedCpuRow.IsVisible = _settings.ShowCpuMetrics;
+        StandardMemoryRow.IsVisible = ReducedMemoryRow.IsVisible = _settings.ShowMemoryMetrics;
+        StandardGpuRow.IsVisible = ReducedGpuRow.IsVisible = _settings.ShowGpuMetrics;
+        StandardNetworkRow.IsVisible = ReducedNetworkRow.IsVisible = _settings.ShowNetworkMetrics;
+        int rows = _settings.RowCount;
+        double contentHeight = 16 + rows * 48 + (rows - 1) * 4;
+        if (reduced && _settings.ShowNetworkMetrics) contentHeight += 16;
         WidgetContent.Height = contentHeight;
         StandardContentPanel.IsVisible = !reduced;
         ReducedContentPanel.IsVisible = reduced;

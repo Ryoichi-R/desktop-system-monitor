@@ -119,8 +119,22 @@ public sealed class MacSensorSessionTests
         Assert.Equal(2, starts);
     }
 
+    [Fact]
+    public async Task Version_Three_Responses_Stop_Retries_And_Report_Invalid_Response()
+    {
+        long clock = 0;
+        await using var session = new MacSensorSession(() => new Fake { Version = 3 }, () => clock, TimeSpan.FromSeconds(2));
+        for (int i = 0; i < 5; i++)
+        {
+            clock += 20 * Stopwatch.Frequency;
+            await session.SampleAsync(default);
+        }
+        Assert.Equal(new(MacSensorConnectionState.RetryStopped, MacSensorFailure.InvalidResponse, 5), session.Status);
+    }
+
     private sealed class Fake : ISensorHostConnection
     {
+        internal int Version = SensorHostProtocol.CurrentVersion;
         internal bool WrongSequence, Hang, Disposed;
         internal long LastSequence, LastGeneration;
         internal bool IncludedProcesses, ResetProcesses;
@@ -133,6 +147,7 @@ public sealed class MacSensorSessionTests
             if (Hang) await Task.Delay(Timeout.Infinite, cancellationToken);
             return SensorHostProtocol.Unavailable(request.Sequence + (WrongSequence ? 1 : 0), request.HostGeneration, "") with
             {
+                Version = Version,
                 Status = "ok",
                 ErrorCode = null,
                 Metrics = SensorHostMetrics.Empty with { MemoryUtilizationPercent = SensorHostMetricValue.Ok(25, Stopwatch.GetTimestamp()) },

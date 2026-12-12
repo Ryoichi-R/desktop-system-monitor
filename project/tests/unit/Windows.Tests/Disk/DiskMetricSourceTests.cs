@@ -28,7 +28,7 @@ public sealed class DiskMetricSourceTests
         var queries = new Queue<IDiskCounterQuery>([first, second]);
         using var source = new DiskMetricSource(new FakeResolver(SystemDiskResolution.Success(0)),
             () => [DiskZeroPaths[0], new(@"\PhysicalDisk(1)\% Idle Time", @"\PhysicalDisk(1)\% Idle Time", "1")],
-            queries.Dequeue, () => DateTimeOffset.UtcNow);
+            queries.Dequeue, new ManualMetricClock());
         source.SetEnabled(true, 0);
         await source.SampleAsync(default);
         var sample = Task.Run(async () => await source.SampleAsync(default));
@@ -94,7 +94,7 @@ public sealed class DiskMetricSourceTests
     {
         // Every rebuilt query still fails to Collect(), simulating a flaky
         // counter rather than a query handle that is simply broken.
-        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var clock = new ManualMetricClock();
         int queriesCreated = 0;
         using var source = new DiskMetricSource(
             new FakeResolver(SystemDiskResolution.Success(0)),
@@ -104,7 +104,7 @@ public sealed class DiskMetricSourceTests
                 queriesCreated++;
                 return new FakeQuery { CollectResult = false };
             },
-            () => now);
+            clock);
         source.SetEnabled(true, 0);
         Assert.Equal(1, queriesCreated);
 
@@ -118,7 +118,8 @@ public sealed class DiskMetricSourceTests
         Assert.Equal(2, queriesCreated);
 
         // Once the retry interval has elapsed, a further failure may rebuild again.
-        now = now.AddSeconds(5);
+        clock.UtcNow = clock.UtcNow.AddHours(-1);
+        clock.Elapsed = TimeSpan.FromSeconds(5);
         await source.SampleAsync(default);
 
         Assert.Equal(3, queriesCreated);
@@ -127,22 +128,23 @@ public sealed class DiskMetricSourceTests
     [Fact]
     public async Task retries_wildcard_expansion_after_delay()
     {
-        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var clock = new ManualMetricClock();
         int expansions = 0;
         var query = new FakeQuery();
         using var source = new DiskMetricSource(
             new FakeResolver(SystemDiskResolution.Success(0)),
             () => ++expansions == 1 ? [] : DiskZeroPaths,
             () => query,
-            () => now);
+            clock);
         source.SetEnabled(true, 0);
 
         await source.SampleAsync(default);
-        now = now.AddSeconds(4);
+        clock.UtcNow = clock.UtcNow.AddHours(-1);
+        clock.Elapsed = TimeSpan.FromSeconds(4);
         await source.SampleAsync(default);
         Assert.Equal(1, expansions);
 
-        now = now.AddSeconds(1);
+        clock.Elapsed += TimeSpan.FromSeconds(1);
         DiskSnapshot result = await source.SampleAsync(default);
 
         Assert.Equal(2, expansions);
@@ -156,7 +158,7 @@ public sealed class DiskMetricSourceTests
             new FakeResolver(SystemDiskResolution.Failed(DiskAvailabilityReason.SystemVolumeSpansMultipleDisks)),
             () => DiskZeroPaths,
             () => new FakeQuery(),
-            () => DateTimeOffset.UtcNow);
+            new ManualMetricClock());
         source.SetEnabled(true, null);
 
         DiskSnapshot result = await source.SampleAsync(default);
@@ -172,7 +174,7 @@ public sealed class DiskMetricSourceTests
             new FakeResolver(SystemDiskResolution.Success(0)),
             () => throw new InvalidOperationException("PDH unavailable"),
             () => new FakeQuery(),
-            () => DateTimeOffset.UtcNow);
+            new ManualMetricClock());
         source.SetEnabled(true, null);
 
         DiskSnapshot result = await source.SampleAsync(default);
@@ -203,7 +205,7 @@ public sealed class DiskMetricSourceTests
             new ThrowingResolver(),
             () => DiskZeroPaths,
             () => new FakeQuery(),
-            () => DateTimeOffset.UtcNow);
+            new ManualMetricClock());
         resolverFailure.SetEnabled(true, null);
         DiskSnapshot resolverResult = await resolverFailure.SampleAsync(default);
 
@@ -246,7 +248,7 @@ public sealed class DiskMetricSourceTests
         new FakeResolver(SystemDiskResolution.Success(0)),
         () => DiskZeroPaths,
         queryFactory,
-        () => DateTimeOffset.UtcNow);
+        new ManualMetricClock());
 
     private sealed class FakeResolver(SystemDiskResolution result) : IVolumeDiskResolver
     {

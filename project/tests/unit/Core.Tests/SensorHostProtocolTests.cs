@@ -137,10 +137,10 @@ public sealed class SensorHostProtocolTests
     }
 
     [Theory]
-    [InlineData("\"version\":3", "\"version\":999,\"version\":3")]
+    [InlineData("\"version\":4", "\"version\":999,\"version\":4")]
     [InlineData("\"value\":25", "\"value\":0,\"value\":25")]
     [InlineData("\"name\":\"en0\"", "\"name\":\"other\",\"name\":\"en0\"")]
-    [InlineData("\"version\":3", "\"\\u0076ersion\":999,\"version\":3")]
+    [InlineData("\"version\":4", "\"\\u0076ersion\":999,\"version\":4")]
     public async Task Read_Rejects_Duplicate_Properties_At_All_Depths(string original, string duplicate)
     {
         string json = JsonSerializer.Serialize(CreateResponse(), JsonSerializerOptions.Web);
@@ -310,10 +310,10 @@ public sealed class SensorHostProtocolTests
     }
 
     [Fact]
-    public async Task V3_Roundtrips_Process_Requests_And_Metric_Reasons()
+    public async Task V4_Roundtrips_Process_Requests_And_Metric_Reasons()
     {
         using var stream = new MemoryStream();
-        var request = CreateResponse() with { Kind = "sample", IncludeHighLoadProcesses = true, ResetHighLoadProcesses = true };
+        var request = CreateResponse() with { Kind = "sample", MaximumGapSeconds = 3, IncludeHighLoadProcesses = true, ResetHighLoadProcesses = true };
         var response = CreateResponse();
         response = response with
         {
@@ -334,6 +334,54 @@ public sealed class SensorHostProtocolTests
         {
             Metrics = response.Metrics with { CpuTemperatureCelsius = badReason },
         }));
+    }
+
+    [Theory]
+    [InlineData(1, 1, 3)]
+    [InlineData(0.5, 5, 11)]
+    [InlineData(5, 0.5, 11)]
+    [InlineData(3.5, 3.5, 8)]
+    public void Gap_Uses_Longer_Interval_For_One_Transition(double previous, double current, double expected)
+    {
+        Assert.Equal(expected, SampleGapPolicy.AllowedSeconds(previous, current));
+        Assert.False(SampleGapPolicy.IsDiscontinuous(expected, TimeSpan.FromSeconds(expected), expected));
+        Assert.True(SampleGapPolicy.IsDiscontinuous(expected + 0.01, TimeSpan.Zero, expected));
+        Assert.True(SampleGapPolicy.IsDiscontinuous(1, TimeSpan.FromSeconds(-1), expected));
+        SensorHostProtocol.Validate(CreateResponse() with { Kind = "sample", MaximumGapSeconds = expected });
+    }
+
+    [Fact]
+    public void Gap_Tolerates_One_Skipped_Tick_At_The_Longest_Interval()
+    {
+        double gap = SampleGapPolicy.AllowedSeconds(5, 5);
+        Assert.Equal(SampleGapPolicy.MaximumSeconds, gap);
+        Assert.False(SampleGapPolicy.IsDiscontinuous(10.5, TimeSpan.FromSeconds(10.5), gap));
+        Assert.False(SampleGapPolicy.IsDiscontinuous(3.5, TimeSpan.FromSeconds(3.5), SampleGapPolicy.AllowedSeconds(1.5, 1.5)));
+    }
+
+    [Theory]
+    [InlineData(0.1, 0.1, true)]
+    [InlineData(0.39, 0.39, true)]
+    [InlineData(0.4, 0.4, false)]
+    [InlineData(0.1, 1, false)]
+    [InlineData(0.1, -0.1, false)]
+    [InlineData(0, 0, false)]
+    [InlineData(-0.1, 0.1, false)]
+    public void Rate_Window_Below_Minimum_Is_Too_Short(double elapsed, double wall, bool expected)
+    {
+        Assert.Equal(expected, SampleGapPolicy.IsTooShortForRate(elapsed, TimeSpan.FromSeconds(wall)));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(double.NaN)]
+    [InlineData(2.99)]
+    [InlineData(11.01)]
+    public void Validate_Requires_Bounded_Gap_Only_On_Samples(double? gap)
+    {
+        Assert.Throws<InvalidDataException>(() => SensorHostProtocol.Validate(
+            CreateResponse() with { Kind = "sample", MaximumGapSeconds = gap }));
+        Assert.Throws<InvalidDataException>(() => SensorHostProtocol.Validate(CreateResponse() with { MaximumGapSeconds = 3 }));
     }
 
     [Fact]

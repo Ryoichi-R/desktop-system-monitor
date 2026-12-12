@@ -93,10 +93,9 @@ public partial class SettingsWindow : Window
         ShowNetworkPeaksBox.IsChecked = settings.EffectiveShowNetworkPeaks;
         ProcessDetailsBox.IsChecked = settings.EnableHighLoadProcessDetails;
         NetworkPeakWindowBox.Text = settings.NetworkPeakWindowSeconds.ToString(CultureInfo.InvariantCulture);
-        var disks = new List<DiskChoice> { new(null, "自動（Windowsがあるディスク）") };
-        disks.AddRange(context.AvailableDiskNumbers.Select(number => new DiskChoice(number, $"Disk {number}")));
+        var (disks, selectedDisk) = context.GetDiskChoices(settings.SelectedPhysicalDiskNumber);
         PhysicalDiskBox.ItemsSource = disks;
-        PhysicalDiskBox.SelectedItem = disks.FirstOrDefault(choice => choice.Number == settings.SelectedPhysicalDiskNumber) ?? disks[0];
+        PhysicalDiskBox.SelectedItem = selectedDisk;
         PhysicalDiskBox.IsEnabled = settings.ShowDiskMetrics;
         FontBox.Text = settings.FontFamilyName;
         ForegroundBox.Text = settings.ForegroundColor;
@@ -252,7 +251,7 @@ public partial class SettingsWindow : Window
             ShowRecentPeaks = ShowPeaksBox.IsChecked == true,
             ShowNetworkPeaks = ShowNetworkPeaksBox.IsChecked == true,
             EnableHighLoadProcessDetails = ProcessDetailsBox.IsChecked == true,
-            SelectedPhysicalDiskNumber = (PhysicalDiskBox.SelectedItem as DiskChoice)?.Number,
+            SelectedPhysicalDiskNumber = (PhysicalDiskBox.SelectedItem as SettingsDialogContext.DiskChoice)?.Number,
             NetworkPeakWindowSeconds = networkPeakWindow,
             FontFamilyName = FontBox.Text,
             ForegroundColor = ForegroundBox.Text,
@@ -667,8 +666,6 @@ public partial class SettingsWindow : Window
             ? $"候補 {candidate}%（1/2）"
             : "未学習（100%として推定）";
     }
-
-    private sealed record DiskChoice(int? Number, string Label);
 
     private sealed record MonitorChoice(string? DeviceName, string Label);
 

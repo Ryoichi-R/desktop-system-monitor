@@ -63,6 +63,7 @@ public sealed class SensorHostServerTests
     [InlineData("null-group")]
     [InlineData("null-network-element")]
     [InlineData("null-process-element")]
+    [InlineData("version-three")]
     [InlineData("duplicate-field")]
     public async Task Malformed_Schema_Exits_With_Code_Two_Without_Response(string scenario)
     {
@@ -70,6 +71,7 @@ public sealed class SensorHostServerTests
         SensorHostMessage request = CreateRequest("sample", 12);
         await SensorHostProtocol.WriteAsync(validFrame, request, CancellationToken.None);
         JsonNode payload = JsonNode.Parse(validFrame.ToArray().AsSpan(sizeof(int)))!;
+        if (scenario == "version-three") payload["version"] = 3;
         if (scenario == "null-metric")
         {
             payload["metrics"]!["cpuUtilizationPercent"] = null;
@@ -163,6 +165,7 @@ public sealed class SensorHostServerTests
     {
         Version = SensorHostProtocol.CurrentVersion,
         Kind = kind,
+        MaximumGapSeconds = kind == "sample" ? 3 : null,
         Sequence = sequence,
         HostGeneration = 1,
         Status = "ok",

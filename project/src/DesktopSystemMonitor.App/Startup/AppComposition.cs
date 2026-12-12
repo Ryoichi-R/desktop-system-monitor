@@ -22,7 +22,6 @@ using MessageBoxButton = System.Windows.MessageBoxButton;
 using MessageBoxImage = System.Windows.MessageBoxImage;
 using Microsoft.Win32;
 using System.Windows.Threading;
-using System.Globalization;
 using DesktopSystemMonitor.App.Diagnostics;
 
 namespace DesktopSystemMonitor.App.Startup;
@@ -36,6 +35,9 @@ public sealed class AppComposition : IDisposable
 {
     private const string MutexName = "Local\\DesktopSystemMonitor.SingleInstance";
     private const string ActivationEventName = "Local\\DesktopSystemMonitor.ShowSettings";
+
+    private const string SettingsReloadMessage = "設定ファイルが変更されたか、読み込めなかったため保存を停止しました。設定を確認してアプリを再起動してください。";
+    private bool SettingsNeedReload => _settingsStore is FileSystemSettingsStore { NeedsReload: true };
 
     private readonly ISettingsStore _settingsStore;
     private readonly IStartupRegistry _startupRegistry;
@@ -142,7 +144,7 @@ public sealed class AppComposition : IDisposable
         _cpu = CreateSource(_metricSourceFactory.CreateCpu, CpuSnapshot.Unavailable);
         _memory = CreateSource(_metricSourceFactory.CreateMemory, MemorySnapshot.Unavailable);
         _gpu = CreateGpuSource();
-        _gpu.SetPreferredAdapter(ParseGpuLuid(_settings.PinnedGpuLuidHex));
+        _gpu.SetPreferredAdapter(_settings.GetPinnedGpuLuid());
         _network = CreateNetworkSource();
         _network.SetSelectedAdapters(_settings.SelectedNetworkAdapterLuids);
         _power = CreatePowerSource();
@@ -178,6 +180,7 @@ public sealed class AppComposition : IDisposable
             Layer = MapLayer(_settings.LayerMode),
             ClickThrough = _settings.ClickThrough,
         };
+        _viewModel.ApplyPeakSelection(_settings);
         _viewModel.ApplyNetworkPeakWindow(_settings.NetworkPeakWindowSeconds);
         _viewModel.ApplyMetricVisibility(_settings.ShowCpuMetrics, _settings.ShowGpuMetrics);
         _mainWindow.LayerFallbackOccurred += OnLayerFallback;
@@ -338,7 +341,7 @@ public sealed class AppComposition : IDisposable
         if (result == DisplayModeChangeResult.SaveFailed)
         {
             MessageBox.Show(
-                "表示幅を保存できなかったため、変更を適用しませんでした。",
+                SettingsNeedReload ? SettingsReloadMessage : "表示幅を保存できなかったため、変更を適用しませんでした。",
                 "Desktop System Monitor",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
@@ -373,7 +376,7 @@ public sealed class AppComposition : IDisposable
         {
             return;
         }
-        if (_settingsStore.IsReadOnly)
+        if (_settingsStore.IsReadOnly || SettingsNeedReload)
         {
             ShowReadOnlySettingsWarning();
             return;
@@ -469,6 +472,7 @@ public sealed class AppComposition : IDisposable
                 if (!saved)
                 {
                     _diagnostics.Record("placement-preview-commit-failure", null);
+                    if (saveAttempted && SettingsNeedReload) return SettingsReloadMessage;
                     return saveAttempted
                         ? "設定を保存できませんでした。設定ファイルの書き込み権限や空き容量を確認してください。"
                         : "表示位置を適用できなかったため、保存していません。表示位置を確認してもう一度お試しください。";
@@ -535,6 +539,10 @@ public sealed class AppComposition : IDisposable
             {
                 _batteryChargeState.PersistSettings(_settings);
             }
+            if (dialog.ResetBatteryChargeLearningRequested)
+            {
+                _batteryChargeState.ResetLearning();
+            }
             bool batteryTargetChanged =
                 previousSettings.EffectiveBatteryChargeTargetPercent != _settings.EffectiveBatteryChargeTargetPercent;
             bool batteryVisibilityChanged = previousSettings.ShowBatteryEstimate != _settings.ShowBatteryEstimate;
@@ -549,7 +557,7 @@ public sealed class AppComposition : IDisposable
             }
             _diagnostics.Enabled = _settings.DiagnosticLoggingEnabled;
             _network?.SetSelectedAdapters(_settings.SelectedNetworkAdapterLuids);
-            _gpu?.SetPreferredAdapter(ParseGpuLuid(_settings.PinnedGpuLuidHex));
+            _gpu?.SetPreferredAdapter(_settings.GetPinnedGpuLuid());
             _disk?.SetEnabled(_settings.ShowDiskMetrics, _settings.SelectedPhysicalDiskNumber);
             _battery?.SetEnabled(_settings.ShowBatteryEstimate);
             _mainWindow.Layer = MapLayer(_settings.LayerMode);
@@ -559,6 +567,7 @@ public sealed class AppComposition : IDisposable
                 _processWindow?.Close();
             }
             _tray?.SetHighLoadProcessMenuEnabled(_settings.EnableHighLoadProcessDetails);
+            _viewModel.ApplyPeakSelection(_settings);
             _viewModel.ApplyNetworkPeakWindow(_settings.NetworkPeakWindowSeconds);
             _viewModel.ApplyMetricVisibility(_settings.ShowCpuMetrics, _settings.ShowGpuMetrics);
             _mainWindow.ApplyVisualSettings(_settings, _batteryPresent);
@@ -815,7 +824,10 @@ public sealed class AppComposition : IDisposable
     private void UpdateSettings(Func<AppSettings, AppSettings> mutator)
     {
         _settings = mutator(_settings).Normalized();
-        _batteryChargeState.PersistSettings(_settings);
+        if (!_batteryChargeState.PersistSettings(_settings) && SettingsNeedReload)
+        {
+            ShowReadOnlySettingsWarning();
+        }
     }
 
     private void RequestExit()
@@ -834,7 +846,7 @@ public sealed class AppComposition : IDisposable
         {
             return false;
         }
-        if (!_settingsStore.IsReadOnly)
+        if (!_settingsStore.IsReadOnly && !SettingsNeedReload)
         {
             return true;
         }
@@ -842,10 +854,11 @@ public sealed class AppComposition : IDisposable
         return false;
     }
 
-    private static void ShowReadOnlySettingsWarning()
+    private void ShowReadOnlySettingsWarning()
     {
         MessageBox.Show(
-            "設定ファイルは新しいバージョンのアプリで作成されているため、このバージョンからは変更できません。新しいバージョンを使用してください。",
+            SettingsNeedReload ? SettingsReloadMessage :
+                "設定ファイルは新しいバージョンのアプリで作成されているため、このバージョンからは変更できません。新しいバージョンを使用してください。",
             "Desktop System Monitor",
             MessageBoxButton.OK,
             MessageBoxImage.Warning);
@@ -884,22 +897,6 @@ public sealed class AppComposition : IDisposable
     internal static string GetFallbackExecutablePath()
     {
         return Path.Combine(AppContext.BaseDirectory, "DesktopSystemMonitor.exe");
-    }
-
-    private static ulong? ParseGpuLuid(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return null;
-        }
-        ReadOnlySpan<char> token = value.AsSpan().Trim();
-        if (token.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-        {
-            token = token[2..];
-        }
-        return ulong.TryParse(token, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong luid)
-            ? luid
-            : null;
     }
 
     private IMetricSource<T> CreateSource<T>(Func<IMetricSource<T>> factory, Func<T> unavailable)

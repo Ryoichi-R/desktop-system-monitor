@@ -32,6 +32,29 @@ public sealed class ProcessMetricTests
     }
 
     [Fact]
+    public void Off_Schedule_Request_Inside_The_Minimum_Window_Keeps_The_Baseline()
+    {
+        int reads = 0;
+        ProcessCounter[] data = [Counter()];
+        var collector = new ProcessMetricCollector(() => { reads++; return new(data, 1e-9, 4); });
+        long At(double second) => (long)((second + 1) * Stopwatch.Frequency);
+        SensorHostMetricGroup<SensorHostProcessReading> Sample(double second, bool reset = false) =>
+            collector.Sample(At(second), Epoch.AddSeconds(second), reset: reset);
+
+        Assert.Equal(SensorHostMetricStatus.WarmingUp, Sample(0).Status);
+        data = [Counter(cpu: 1_000_000_000)];
+        Assert.Equal(25, Assert.Single(Sample(1).Values).CpuUtilizationPercent.Value);
+        data = [Counter(cpu: 1_100_000_000)];
+        Assert.Equal(25, Assert.Single(Sample(1.1).Values).CpuUtilizationPercent.Value);
+        Assert.Equal(2, reads);
+        // The next request measures from the kept baseline, not from 1.1 s.
+        Assert.Equal(5, Assert.Single(Sample(1.5).Values).CpuUtilizationPercent.Value!.Value, 6);
+        Assert.Equal(SensorHostMetricStatus.WarmingUp, Sample(1.6, reset: true).Status);
+        Assert.Equal(SensorHostMetricStatus.WarmingUp, Sample(1.7).Status);
+        Assert.Equal(4, reads);
+    }
+
+    [Fact]
     public void Normalizes_Cpu_To_Total_Capacity_And_Handles_Pid_Reuse_Reset_And_Exit()
     {
         ProcessCounter[] data = [Counter()];
